@@ -15,6 +15,13 @@ spring:
   flyway:
     enabled: true
 
+security:
+  jwt:
+    issuer: https://identity.clouddoc.local
+    key-id: ${JWT_KEY_ID:clouddoc-key-1}
+    private-key: ${JWT_PRIVATE_KEY_BASE64}
+    public-key: ${JWT_PUBLIC_KEY_BASE64}
+
 management:
   endpoints:
     web:

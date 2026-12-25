@@ -1,10 +1,17 @@
 spring:
   datasource:
-    url: jdbc:h2:mem:document;DB_CLOSE_DELAY=-1
+    url: jdbc:h2:mem:document;DB_CLOSE_DELAY=-1;MODE=PostgreSQL
     username: sa
     password:
-  flyway:
-    enabled: false
   jpa:
     hibernate:
-      ddl-auto: none
+      ddl-auto: validate
+
+security:
+  jwt:
+    issuer: https://identity.clouddoc.local
+
+aws:
+  region: us-east-1
+  s3:
+    bucket: clouddoc-test

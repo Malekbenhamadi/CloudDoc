@@ -15,6 +15,16 @@ spring:
   flyway:
     enabled: true
 
+aws:
+  region: ${AWS_REGION}
+  s3:
+    bucket: ${S3_BUCKET}
+
+security:
+  jwt:
+    issuer: ${IDENTITY_JWT_ISSUER:https://identity.clouddoc.local}
+    jwk-set-uri: ${IDENTITY_JWKS_URI:http://localhost:8081/.well-known/jwks.json}
+
 management:
   endpoints:
     web:

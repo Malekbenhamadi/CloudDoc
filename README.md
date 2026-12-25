@@ -521,3 +521,53 @@ This document describes the intended architecture. The following status labels s
 | Rejected    | Evaluated but not selected  |
 
 At the time of this document's creation, the architecture is an initial design baseline. Implementation and verification remain separate activities.
+
+## 7.1 Identity Service — Initial Implementation
+
+The Identity Service now supports:
+
+- `POST /api/v1/auth/register` — create a user, company, and initial `COMPANY_ADMIN` membership.
+- `POST /api/v1/auth/login` — authenticate with email and password.
+- `GET /api/v1/users/me` — return the authenticated user's profile and company memberships.
+
+Passwords are hashed with BCrypt. Access tokens are signed RS256 JWTs with a 15-minute lifetime and include the user's company membership roles. `GET /.well-known/jwks.json` publishes the public verification key; the private key must remain available only to the Identity Service. Configure `JWT_PRIVATE_KEY_BASE64` and `JWT_PUBLIC_KEY_BASE64` with the Base64-encoded PKCS#8 private key and X.509 public key, and optionally set `JWT_KEY_ID`. Use a secret manager for deployed environments; never commit key material. Flyway creates the Identity Service's `users`, `companies`, and `memberships` tables.
+
+Run the Identity Service tests with `mvn -pl services/identity-service test`. To start it locally, configure `DB_USERNAME`, `DB_PASSWORD`, `JWT_PRIVATE_KEY_BASE64`, and `JWT_PUBLIC_KEY_BASE64` in the environment first. Company invitations, password recovery, email verification, and profile editing are not implemented yet.
+
+The Document Service validates bearer tokens with the Identity Service's published JWKS and expected issuer. Configure `IDENTITY_JWKS_URI` and `IDENTITY_JWT_ISSUER` if the defaults are not appropriate for the deployment; it does not need the signing private key. Run all service tests with `mvn test`.
+
+## 7.2 Document Metadata API — Initial Implementation
+
+The Document Service supports these company-scoped endpoints:
+
+- `POST /api/v1/companies/{companyId}/documents` — register metadata; `COMPANY_ADMIN` and `EMPLOYEE` memberships may create records.
+- `GET /api/v1/companies/{companyId}/documents` — list that company's records; any company member may view them.
+- `GET /api/v1/companies/{companyId}/documents/{documentId}` — retrieve one record, scoped to the requested company.
+
+The request contains `originalFilename`, `mimeType` (`application/pdf`, `image/png`, or `image/jpeg`), positive `fileSize`, and `documentType` (`INVOICE` or `RECEIPT`). Creating a record returns a presigned S3 `uploadUrl`, its `expiresAt` timestamp, and the `requiredHeaders` that must accompany the upload. The record starts as `REGISTERED`.
+
+To upload a document:
+
+1. Send the file bytes to the returned `uploadUrl` with HTTP `PUT`, using the returned `requiredHeaders` and the matching file content type and size. Do not send the file through the Document Service.
+2. After S3 accepts the `PUT`, call `POST /api/v1/companies/{companyId}/documents/{documentId}/complete-upload` with the same bearer token. The service checks the object in S3 and changes the status to `UPLOADED` only if its size and content type match the registered metadata. A missing object returns `409`; a mismatch returns `422` and the stored object is deleted. Repeating completion for an already uploaded document is safe.
+
+The upload URL expires after 10 minutes. Configure `AWS_REGION` and `S3_BUCKET` for the Document Service, and provide AWS credentials through the AWS SDK's default credential provider chain (for example, an IAM role in AWS). The service identity needs `s3:PutObject` to authorize presigned uploads, `s3:GetObject` to verify uploads, and `s3:DeleteObject` to remove mismatched objects. Configure the bucket's CORS policy to allow browser `PUT` requests from the frontend origin and the headers returned in `requiredHeaders`. Test-mode runs use an in-memory storage fake and do not require AWS credentials or a bucket.
+
+Company membership and role are checked from the signed JWT membership claims. The current access token lifetime is 15 minutes, so membership changes may take up to that long to affect already-issued tokens.
+
+## 7.3 Java Microservice Package Structure
+
+All Java microservices use the same layer-oriented packages beneath their service base package:
+
+| Package | Responsibility |
+| --- | --- |
+| `controllers` | HTTP endpoints and transport-level request handling |
+| `dto` | API request and response types |
+| `services` | Business operations and workflows |
+| `repositories` | Persistence access |
+| `entities` | Persisted entities and related domain types |
+| `handlers` | Centralized request or exception handling |
+| `exceptions` | Application-specific exception types |
+| `config` | Framework, security, and infrastructure configuration |
+
+Keep infrastructure adapters in focused packages when needed, such as `storage` for object storage. Add packages such as `messaging` or `clients` when those integrations are introduced. Create `handlers` and `exceptions` packages when the service has classes for them rather than adding empty placeholder directories. New microservices should follow this same layout.
