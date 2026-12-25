@@ -14,9 +14,14 @@ import software.amazon.awssdk.services.sqs.SqsClient;
 public class SqsConsumerConfiguration {
 
     @Bean(destroyMethod = "close")
-    SqsClient sqsClient(@Value("${aws.region}") String region) {
+    SqsClient sqsClient(Region awsRegion) {
         return SqsClient.builder()
-                .region(Region.of(region))
+                .region(awsRegion)
                 .build();
+    }
+
+    @Bean
+    Region awsRegion(@Value("${aws.region}") String region) {
+        return Region.of(region);
     }
 }

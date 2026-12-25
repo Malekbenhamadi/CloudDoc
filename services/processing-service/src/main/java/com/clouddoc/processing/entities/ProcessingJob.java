@@ -34,12 +34,35 @@ public class ProcessingJob {
     @Column(name = "s3_key", nullable = false, updatable = false, length = 512)
     private String s3Key;
 
+    @Column(name = "textract_job_id", unique = true, length = 64)
+    private String textractJobId;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 30)
     private ProcessingJobStatus status;
 
+    @Enumerated(EnumType.STRING)
+    @Column(name = "textract_status", nullable = false, length = 30)
+    private TextractSubmissionStatus textractStatus;
+
+    @Column(name = "start_attempt_count", nullable = false)
+    private int startAttemptCount;
+
+    @Column(name = "next_attempt_at", nullable = false)
+    private Instant nextAttemptAt;
+
+    @Column(name = "last_error", length = 1000)
+    private String lastError;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
+
+    @Column(name = "textract_submitted_at")
+    private Instant textractSubmittedAt;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "textract_result_status", nullable = false, length = 30)
+    private TextractResultStatus textractResultStatus;
 
     protected ProcessingJob() {
     }
@@ -59,7 +82,10 @@ public class ProcessingJob {
         this.companyId = companyId;
         this.s3Key = s3Key;
         this.status = status;
+        this.textractStatus = TextractSubmissionStatus.NOT_STARTED;
+        this.textractResultStatus = TextractResultStatus.PENDING;
         this.createdAt = createdAt;
+        this.nextAttemptAt = createdAt;
     }
 
     public UUID getId() {
@@ -82,11 +108,65 @@ public class ProcessingJob {
         return s3Key;
     }
 
+    public String getTextractJobId() {
+        return textractJobId;
+    }
+
     public ProcessingJobStatus getStatus() {
         return status;
     }
 
+    public TextractSubmissionStatus getTextractStatus() {
+        return textractStatus;
+    }
+
+    public int getStartAttemptCount() {
+        return startAttemptCount;
+    }
+
+    public Instant getNextAttemptAt() {
+        return nextAttemptAt;
+    }
+
+    public String getLastError() {
+        return lastError;
+    }
+
     public Instant getCreatedAt() {
         return createdAt;
+    }
+
+    public Instant getTextractSubmittedAt() {
+        return textractSubmittedAt;
+    }
+
+    public TextractResultStatus getTextractResultStatus() {
+        return textractResultStatus;
+    }
+
+    public void markTextractSubmitted(String textractJobId, Instant submittedAt) {
+        this.textractJobId = textractJobId;
+        this.textractStatus = TextractSubmissionStatus.SUBMITTED;
+        this.textractSubmittedAt = submittedAt;
+        this.lastError = null;
+    }
+
+    public void recordTextractStartFailure(String error, Instant failedAt) {
+        startAttemptCount++;
+        long retryDelaySeconds = Math.min(1L << Math.min(startAttemptCount, 8), 300);
+        nextAttemptAt = failedAt.plusSeconds(retryDelaySeconds);
+        lastError = error.length() > 1000 ? error.substring(0, 1000) : error;
+    }
+
+    public void markTextractResult(TextractResultStatus resultStatus) {
+        this.textractResultStatus = resultStatus;
+        this.lastError = null;
+    }
+
+    public void markTextractFailure(String error) {
+        this.textractResultStatus = TextractResultStatus.FAILED;
+        this.lastError = error == null
+                ? "Textract reported a failed analysis"
+                : error.length() > 1000 ? error.substring(0, 1000) : error;
     }
 }

@@ -576,6 +576,62 @@ Keep infrastructure adapters in focused packages when needed, such as `storage` 
 
 When `POST /api/v1/companies/{companyId}/documents/{documentId}/complete-upload` verifies an uploaded object, the Document Service marks it `UPLOADED` and writes a `DOCUMENT_UPLOADED` event to its database outbox in the same transaction. The outbox publisher sends pending events to the SQS queue configured by `DOCUMENT_UPLOADED_QUEUE_URL`. Failed sends are retained and retried with exponential backoff; delivery is at least once, so consumers must remain idempotent.
 
-The Processing Service polls that queue, validates the event type, and creates a `QUEUED` processing job in its own database. Event ID and document ID uniqueness prevent duplicate jobs. A message is deleted from SQS only after the job transaction succeeds. Configure a standard SQS queue with a redrive policy and dead-letter queue for messages that repeatedly fail. This intake milestone does not yet invoke Textract or update the Document Service's status.
+The Processing Service polls that queue, validates the event type, and creates a `QUEUED` processing job in its own database. Event ID and document ID uniqueness prevent duplicate jobs. A message is deleted from SQS only after the job transaction succeeds. Configure a standard SQS queue with a redrive policy and dead-letter queue for messages that repeatedly fail. Processing jobs are owned by the Processing Service; it does not update the Document Service's status.
 
 Both services require `AWS_REGION`, `DOCUMENT_UPLOADED_QUEUE_URL`, and their own database settings (`DB_URL`, `DB_USERNAME`, and `DB_PASSWORD`). The runtime AWS role needs SQS send permission for the Document Service and receive/delete permissions for the Processing Service. Run the full module tests with `mvn test`; the queue publisher and consumer are replaced by test doubles, so AWS credentials are not required for tests.
+
+## 7.5 Textract Submission
+
+The Processing Service dispatches due `QUEUED` jobs to Textract with `StartExpenseAnalysis`, using the document's S3 bucket and object key. It uses the processing-job ID as Textract's client request token so retries of the same start request are idempotent, then stores the Textract job ID and sets the Textract submission status to `SUBMITTED`. Failed starts remain queued and are retried with exponential backoff.
+
+Set `S3_BUCKET`, `TEXTRACT_COMPLETION_TOPIC_ARN`, `TEXTRACT_NOTIFICATION_ROLE_ARN`, and `TEXTRACT_COMPLETION_QUEUE_URL` for the Processing Service. Create an SNS topic in the same AWS Region as Textract, subscribe the completion SQS queue, and grant the queue policy permission for that topic to publish. The Processing Service role needs `textract:StartExpenseAnalysis`, `textract:GetExpenseAnalysis`, SQS receive/delete permissions on both queues, and access for Textract to read the source S3 object. The Textract notification role must allow Textract to publish to the configured SNS topic.
+
+## 7.6 Textract Completion and Result Persistence
+
+The Processing Service reads SNS-wrapped completion notifications from the configured SQS queue, validates the Textract job and API status, and retrieves all pages from `GetExpenseAnalysis`. It stores a traceable JSON snapshot of summary fields, line items, confidence/currency data, and Textract blocks, along with the model version, page count, and document/company/job identifiers. Result persistence and the job's Textract result status are committed together; duplicate notifications are acknowledged without creating duplicate results. Failed analyses store a failure status and message without creating an extraction result. Successful, partial-success, and failed terminal result statuses are tracked separately from the processing job's existing `QUEUED` status.
+
+Configure redrive/DLQ behavior on the completion queue. Textract completion messages may be redelivered; processing is idempotent. Textract result retrieval is limited to the result-availability period documented by AWS, so keep the persisted snapshot as the durable record. Automated tests use fake Textract and SQS boundaries and require no AWS credentials.
+
+## 7.7 Deterministic Financial Validation
+
+Each persisted successful or partial Textract result is validated without changing the extracted financial values. The default confidence threshold is 80% and can be set with `EXTRACTION_CONFIDENCE_THRESHOLD` (0–100). Vendor, invoice date, currency, and total are required; invoice number is optional. Supported invoice date formats include ISO dates, common numeric month/day or day/month dates, and abbreviated month names. Future dates are not rejected solely for being in the future.
+
+Validation checks confidence, supported ISO currency codes and currency consistency, parseable monetary values, and whether subtotal plus tax agrees with total within one minor unit for that currency (for example, 0.01 USD or 1 JPY). It flags a possible duplicate when the same company already has an invoice with the same vendor and invoice number; when an invoice number is missing, it compares vendor, date, total, and currency. Missing fields, low confidence, arithmetic discrepancies, and possible duplicates produce `REVIEW_REQUIRED`; unparseable dates/amounts and unsupported currencies produce `INVALID`. Other data is `VALID`. A reviewer can approve a `REVIEW_REQUIRED` result after checking it; an `INVALID` result must be corrected first.
+
+## 7.8 Secured Result and Review APIs
+
+The Processing Service verifies RS256 access tokens against the Identity Service JWKS and configured issuer, using `IDENTITY_JWKS_URI` and `IDENTITY_JWT_ISSUER` (defaults match Document Service). Every API request is scoped to a company membership in the token. Company members can read the original Textract snapshot, current corrected result, validation issues, and review history. Only `COMPANY_ADMIN` and `REVIEWER` members can correct fields or approve/reject; `EMPLOYEE` members are read-only.
+
+Endpoints:
+
+- `GET /api/v1/companies/{companyId}/documents/{documentId}/processing-result`
+- `PATCH /api/v1/companies/{companyId}/documents/{documentId}/processing-result/corrections`
+- `POST /api/v1/companies/{companyId}/documents/{documentId}/processing-result/review`
+- `GET /api/v1/companies/{companyId}/documents/{documentId}/processing-result/review-history`
+
+Corrections identify an expense document by `expenseIndex` and a field by Textract `fieldType`; line-item corrections also include `lineItemGroupIndex` and `lineItemIndex`. A correction request accepts up to 50 fields and must include a reason. The API preserves the original Textract snapshot, updates only the current result, re-runs deterministic validation, and atomically records the before/after snapshots and actor in the audit history. Review decisions require a reason and are final; subsequent correction or decision attempts return a conflict.
+
+Example correction request:
+
+```json
+{
+  "corrections": [
+    {
+      "expenseIndex": 1,
+      "fieldType": "TOTAL",
+      "value": "125.00",
+      "currencyCode": "USD"
+    }
+  ],
+  "reason": "Verified against the original invoice"
+}
+```
+
+Example decision request:
+
+```json
+{
+  "action": "APPROVE",
+  "reason": "Reviewed against the original invoice"
+}
+```

@@ -6,3 +6,18 @@ spring:
   jpa:
     hibernate:
       ddl-auto: validate
+
+security:
+  jwt:
+    issuer: https://identity.clouddoc.local
+    jwk-set-uri: http://127.0.0.1:1/.well-known/jwks.json
+
+validation:
+  confidence-threshold: 80
+
+aws:
+  s3:
+    bucket: clouddoc-test
+  textract:
+    completion-topic-arn: arn:aws:sns:us-east-1:123456789012:textract-completions
+    notification-role-arn: arn:aws:iam::123456789012:role/textract-notifications
