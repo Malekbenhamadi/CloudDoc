@@ -1,2 +1,523 @@
-# CloudDoc
+
+# CloudDoc — Technical Design Document
+
+**Project:** CloudDoc
+**Document version:** 0.1
+**Status:** Initial design
+**Architecture:** Microservices, event-driven
+**Primary technologies:** Java 21, Spring Boot, PostgreSQL, AWS, Terraform
+
+---
+
+# 1. Introduction
+
+## 1.1 Purpose
+
 CloudDoc is a cloud-native document processing platform designed to automate the extraction, validation, and categorization of financial information from invoices and receipts.
+
+The platform allows businesses to upload financial documents and automatically extract relevant information using Amazon Textract. Amazon Bedrock enriches the extracted information by categorizing expenses, normalizing vendor names, and generating summaries.
+
+The system also provides financial validation mechanisms and a human review workflow to ensure data accuracy.
+
+## 1.2 Objectives
+
+The main objectives are to:
+
+- Automate invoice and receipt data extraction.
+- Reduce manual data entry and processing time.
+- Use AI to categorize expenses and enrich extracted information.
+- Validate financial information before accepting processing results.
+- Provide a human review workflow for uncertain or invalid results.
+- Offer a secure, scalable, and maintainable cloud-based platform.
+
+## 1.3 Scope
+
+The initial version supports:
+
+- English-language invoices and receipts.
+- PDF, PNG, and JPEG documents.
+- Multiple companies and users.
+- Role-based access control.
+- Automated extraction using Amazon Textract.
+- AI enrichment using Amazon Bedrock.
+- Financial validation and human review.
+- Basic expense analytics.
+
+The initial version does not include accounting software integrations, multilingual document processing, or automatic payment processing.
+
+---
+
+# 2. System Requirements
+
+## 2.1 Functional Requirements
+
+### FR-01 — Authentication and User Management
+
+The system must allow users to:
+
+- Register and authenticate.
+- Create or join a company workspace.
+- Invite other users.
+- Manage user profiles.
+- Assign roles and permissions.
+
+The initial roles are:
+
+| Role          | Responsibilities                                   |
+| ------------- | -------------------------------------------------- |
+| Company Admin | Manage company settings, users, and documents      |
+| Employee      | Upload and view authorized documents               |
+| Reviewer      | Review, correct, approve, or reject extracted data |
+
+Authentication and authorization will be implemented using Spring Security and JWT.
+
+### FR-02 — Document Management
+
+Users must be able to:
+
+- Upload invoices and receipts.
+- View their company's uploaded documents.
+- Filter documents by date, vendor, status, and type.
+- Download original documents.
+- Delete documents according to retention policies.
+
+Supported formats: PDF, PNG, JPEG.
+
+Each document must have associated metadata:
+
+- Document ID
+- Company ID
+- Original filename
+- File size
+- MIME type
+- S3 object key
+- Upload timestamp
+- Processing status
+
+Documents will be stored in Amazon S3 rather than directly in PostgreSQL.
+
+### FR-03 — Automatic Data Extraction
+
+The system must extract financial information from uploaded documents.
+
+Expected fields include:
+
+- Vendor name
+- Invoice or receipt number
+- Invoice date
+- Due date, when available
+- Currency
+- Subtotal
+- Tax amount
+- Total amount
+- Payment terms
+- Line items
+
+Amazon Textract's `AnalyzeExpense` operation will be used for invoice and receipt analysis.
+
+Extraction results must retain confidence information where available.
+
+### FR-04 — AI Enrichment
+
+The system will use Amazon Bedrock to enrich extracted information.
+
+Expected capabilities:
+
+- Expense categorization.
+- Vendor name normalization.
+- Document summaries.
+- Identification of potentially unusual expense descriptions.
+- Structured JSON output for downstream processing.
+
+**Important data-integrity rule:** Bedrock must not be treated as the source of financial truth. Financial values originate from Textract and must be validated by deterministic backend logic. AI-generated suggestions must not silently overwrite extracted amounts or dates.
+
+### FR-05 — Financial Validation
+
+The system must validate extracted financial information.
+
+Examples:
+
+- Check whether subtotal plus tax is consistent with the total.
+- Verify that required fields are present.
+- Check currency consistency.
+- Identify invalid or suspicious dates.
+- Detect possible duplicate invoices.
+- Evaluate extraction confidence thresholds.
+
+Documents will receive one of the following validation outcomes:
+
+| Status          | Meaning                          |
+| --------------- | -------------------------------- |
+| VALID           | Required checks passed           |
+| REVIEW_REQUIRED | Manual verification is necessary |
+| INVALID         | Validation failed                |
+
+Validation must never silently modify financial values.
+
+### FR-06 — Human Review
+
+Authorized reviewers must be able to:
+
+- View the original document alongside extracted information.
+- Correct extracted fields.
+- Approve or reject processing results.
+- Provide a reason for rejection or correction.
+- Consult the document's review history.
+
+All manual modifications must be recorded in an audit history.
+
+### FR-07 — Processing Status and Notifications
+
+Users must be able to track document processing.
+
+Possible statuses:
+
+`UPLOADED`, `QUEUED`, `PROCESSING`, `ENRICHING`, `VALIDATING`, `COMPLETED`, `FAILED`, `REVIEW_REQUIRED`, `REJECTED`.
+
+The system will initially provide in-app status information. Email notifications can be added as a subsequent capability.
+
+### FR-08 — Dashboard and Analytics
+
+The platform must provide basic company-level analytics, including:
+
+- Total uploaded documents.
+- Successfully processed documents.
+- Documents requiring review.
+- Failed processing jobs.
+- Total recorded expenses.
+- Expenses by category.
+- Monthly expense trends.
+- Average processing time.
+
+---
+
+## 2.2 Non-Functional Requirements
+
+| Requirement     | Description                                                                  |
+| --------------- | ---------------------------------------------------------------------------- |
+| Scalability     | Processing workers must scale independently from API services.               |
+| Availability    | Core services should remain available during temporary processing failures.  |
+| Security        | Financial documents and extracted information must be protected.             |
+| Reliability     | Failed processing operations must support retries and recovery.              |
+| Data integrity  | Financial values must be validated before being accepted.                    |
+| Maintainability | Services should have clear responsibilities and independent code boundaries. |
+| Observability   | Application logs, metrics, and processing failures must be monitored.        |
+| Cost efficiency | Infrastructure and AI usage must be monitored and controlled.                |
+
+---
+
+# 3. System Architecture
+
+## 3.1 Architectural Style
+
+CloudDoc will follow a microservices architecture combined with event-driven communication.
+
+Each microservice will own a specific business responsibility and expose APIs or consume events as required.
+
+The architecture separates synchronous user-facing operations from asynchronous document processing.
+
+This is important because invoice extraction and AI enrichment can take significantly longer than normal API requests.
+
+## 3.2 High-Level Architecture
+
+The main components are:
+
+1. Frontend application.
+2. Application Load Balancer.
+3. Identity Service.
+4. Document Service.
+5. Processing Service.
+6. Enrichment Service.
+7. Review and Notification Service.
+8. Amazon S3.
+9. Amazon SQS and SNS.
+10. Amazon Textract.
+11. Amazon Bedrock.
+12. Amazon RDS for PostgreSQL.
+
+### Main processing flow
+
+1. A user authenticates and requests a document upload.
+2. The Document Service generates a presigned S3 upload URL.
+3. The frontend uploads the document directly to S3.
+4. An S3 object-created event initiates asynchronous processing.
+5. The Processing Service receives the event through SQS.
+6. The Processing Service starts Textract expense analysis.
+7. Textract publishes completion notifications through SNS.
+8. A notification is delivered to an SQS queue.
+9. The Processing Service retrieves the extraction results.
+10. The Enrichment Service uses Bedrock to categorize and enrich the information.
+11. Backend validation rules evaluate the extracted financial data.
+12. The document is marked as completed or requiring manual review.
+13. The user can inspect the final result through the frontend.
+
+## 3.3 Architecture Diagram
+
+```mermaid
+flowchart TD
+    U[User] --> FE[Frontend]
+    FE --> ALB[Application Load Balancer]
+    ALB --> ID[Identity Service]
+    ALB --> DOC[Document Service]
+    ALB --> REV[Review Service]
+
+    DOC --> S3[(Amazon S3)]
+    S3 --> Q1[SQS Processing Queue]
+
+    Q1 --> PROC[Processing Service]
+    PROC --> TEX[Amazon Textract]
+
+    TEX --> SNS[Amazon SNS]
+    SNS --> Q2[SQS Completion Queue]
+    Q2 --> PROC
+
+    PROC --> ENR[Enrichment Service]
+    ENR --> BED[Amazon Bedrock]
+
+    PROC --> VAL[Financial Validation]
+    VAL --> REV
+
+    ID --> DB[(PostgreSQL)]
+    DOC --> DB
+    PROC --> DB
+    ENR --> DB
+    REV --> DB
+```
+
+*Note: This is a logical overview. The final deployment design will define the exact database ownership boundaries and communication contracts.*
+
+## 3.4 Communication Patterns
+
+Two communication patterns will be used.
+
+**Synchronous communication — REST**
+
+Used for operations that require an immediate response:
+
+- Authentication.
+- Creating upload requests.
+- Retrieving document metadata.
+- Viewing processing results.
+- Submitting review decisions.
+
+**Asynchronous communication — SQS/SNS**
+
+Used for long-running operations:
+
+- Document processing.
+- Textract completion notifications.
+- AI enrichment jobs.
+- Retry and failure handling.
+- Notifications.
+
+The API must not keep a user request open while Textract or Bedrock processes a document.
+
+---
+
+# 4. Microservices Design
+
+The initial architecture contains five business services.
+
+## 4.1 Identity Service
+
+**Responsibility:** Authentication, user management, company workspaces, and authorization.
+
+Main capabilities:
+
+- User registration and login.
+- JWT generation and validation.
+- Company creation.
+- User invitations and memberships.
+- Role management.
+- Access control.
+
+**Technology:** Java 21, Spring Boot, Spring Security, PostgreSQL.
+
+## 4.2 Document Service
+
+**Responsibility:** Document metadata and file management.
+
+Main capabilities:
+
+- Generate presigned upload URLs.
+- Register uploaded documents.
+- Retrieve document metadata.
+- Generate download URLs.
+- List and filter documents.
+- Enforce company-level access restrictions.
+
+**Technology:** Java 21, Spring Boot, PostgreSQL, Amazon S3.
+
+## 4.3 Processing Service
+
+**Responsibility:** Coordinate the document processing lifecycle.
+
+Main capabilities:
+
+- Consume document upload events.
+- Create processing jobs.
+- Start Textract analysis.
+- Receive Textract completion notifications.
+- Retrieve extraction results.
+- Trigger enrichment.
+- Manage processing statuses.
+- Handle retries and failed jobs.
+
+**Technology:** Java 21, Spring Boot, Amazon SQS, SNS, Textract, PostgreSQL.
+
+The Processing Service must be designed for asynchronous execution. It must not keep an ECS task waiting for a long-running Textract operation.
+
+## 4.4 Enrichment Service
+
+**Responsibility:** AI-based enrichment of extracted financial information.
+
+Main capabilities:
+
+- Expense categorization.
+- Vendor normalization.
+- Document summarization.
+- Structured AI responses.
+- Output validation.
+
+**Technology:** Java 21, Spring Boot, Amazon Bedrock, PostgreSQL.
+
+The service must return structured data that the backend can validate. It must not independently modify the source extraction.
+
+## 4.5 Review and Notification Service
+
+**Responsibility:** Human verification, review history, and user notifications.
+
+Main capabilities:
+
+- Retrieve documents requiring review.
+- Submit corrections.
+- Approve or reject results.
+- Maintain audit history.
+- Notify users about important processing events.
+
+**Technology:** Java 21, Spring Boot, PostgreSQL, Amazon SQS.
+
+## 4.6 Service Boundaries and Data Ownership
+
+Each service owns its business data.
+
+A service must not directly modify another service's database tables. Cross-service operations must use APIs or asynchronous events.
+
+For the initial deployment, the services may share one Amazon RDS PostgreSQL instance while using separate databases or schemas, credentials, and migration ownership.
+
+This reduces initial infrastructure costs without removing logical data ownership boundaries.
+
+---
+
+# 5. Data Architecture
+
+## 5.1 Main Entities
+
+The initial data model includes the following entities:
+
+| Entity            | Responsibility                                  |
+| ----------------- | ----------------------------------------------- |
+| COMPANY           | Company workspace information                   |
+| USER              | User accounts                                   |
+| MEMBERSHIP        | User-to-company relationships and roles         |
+| DOCUMENT          | Document metadata and S3 reference              |
+| PROCESSING_JOB    | Processing job status and execution information |
+| EXTRACTION_RESULT | Data extracted by Textract                      |
+| AI_ENRICHMENT     | Bedrock-generated categories and enrichment     |
+| REVIEW            | Human corrections and approval decisions        |
+| AUDIT_EVENT       | Historical record of important actions          |
+
+## 5.2 Relationships
+
+```mermaid
+erDiagram
+    COMPANY ||--o{ MEMBERSHIP : has
+    USER ||--o{ MEMBERSHIP : belongs_to
+    COMPANY ||--o{ DOCUMENT : owns
+    DOCUMENT ||--o{ PROCESSING_JOB : has
+    DOCUMENT ||--o| EXTRACTION_RESULT : produces
+    DOCUMENT ||--o| AI_ENRICHMENT : receives
+    DOCUMENT ||--o{ REVIEW : requires
+    DOCUMENT ||--o{ AUDIT_EVENT : records
+```
+
+## 5.3 Document Entity
+
+The Document entity represents an uploaded invoice or receipt.
+
+Proposed fields:
+
+| Field         | Type      | Description                |
+| ------------- | --------- | -------------------------- |
+| id            | UUID      | Unique document identifier |
+| company_id    | UUID      | Owning company             |
+| filename      | VARCHAR   | Original filename          |
+| mime_type     | VARCHAR   | Document content type      |
+| file_size     | BIGINT    | File size in bytes         |
+| s3_key        | VARCHAR   | S3 object identifier       |
+| document_type | VARCHAR   | Invoice or receipt         |
+| status        | VARCHAR   | Current processing status  |
+| uploaded_at   | TIMESTAMP | Upload timestamp           |
+
+## 5.4 Extraction Results
+
+Extraction results must preserve the original Textract response or a traceable representation of it.
+
+Normalized fields will include:
+
+- Vendor information.
+- Invoice or receipt identifiers.
+- Dates.
+- Currency.
+- Financial totals.
+- Tax information.
+- Line items.
+- Confidence information.
+
+Raw extraction data should be retained to support debugging and future improvements.
+
+## 5.5 Data Integrity
+
+Financial data must remain traceable throughout processing.
+
+The platform must distinguish between:
+
+1. Original extracted values.
+2. AI-generated enrichment.
+3. Backend validation results.
+4. Human corrections.
+
+This separation prevents AI-generated suggestions or manual corrections from being confused with the original extracted information.
+
+---
+
+# 6. Design Principles and Initial Constraints
+
+The following principles guide the implementation:
+
+- Prefer asynchronous processing for long-running operations.
+- Keep service responsibilities clearly separated.
+- Use S3 for document storage and PostgreSQL for structured application data.
+- Use Textract for financial extraction and Bedrock for enrichment.
+- Keep financial validation deterministic.
+- Make event consumers idempotent.
+- Enforce company-level tenant isolation.
+- Avoid unnecessary infrastructure complexity.
+
+The initial implementation will use ECS Fargate rather than Kubernetes and SQS/SNS rather than Kafka.
+
+---
+
+# 7. Implementation Status
+
+This document describes the intended architecture. The following status labels should be used as development progresses:
+
+| Status      | Meaning                     |
+| ----------- | --------------------------- |
+| Proposed    | Under consideration         |
+| Accepted    | Architectural decision made |
+| Implemented | Implemented and verified    |
+| Deferred    | Intentionally postponed     |
+| Rejected    | Evaluated but not selected  |
+
+At the time of this document's creation, the architecture is an initial design baseline. Implementation and verification remain separate activities.
