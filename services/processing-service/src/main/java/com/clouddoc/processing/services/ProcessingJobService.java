@@ -14,9 +14,14 @@ import java.util.UUID;
 public class ProcessingJobService {
 
     private final ProcessingJobRepository processingJobRepository;
+    private final ProcessingStatusService processingStatusService;
 
-    public ProcessingJobService(ProcessingJobRepository processingJobRepository) {
+    public ProcessingJobService(
+            ProcessingJobRepository processingJobRepository,
+            ProcessingStatusService processingStatusService
+    ) {
         this.processingJobRepository = processingJobRepository;
+        this.processingStatusService = processingStatusService;
     }
 
     @Transactional
@@ -37,7 +42,7 @@ public class ProcessingJobService {
             return;
         }
 
-        processingJobRepository.save(new ProcessingJob(
+        ProcessingJob job = processingJobRepository.save(new ProcessingJob(
                 UUID.randomUUID(),
                 event.eventId(),
                 event.documentId(),
@@ -45,5 +50,6 @@ public class ProcessingJobService {
                 event.s3Key(),
                 ProcessingJobStatus.QUEUED,
                 Instant.now()));
+        processingStatusService.recordInitialStatus(job);
     }
 }

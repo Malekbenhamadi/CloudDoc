@@ -14,11 +14,14 @@ import com.clouddoc.processing.dto.TextractAnalysisSnapshot.ExpenseFieldSnapshot
 import com.clouddoc.processing.dto.TextractAnalysisSnapshot.LineItemGroupSnapshot;
 import com.clouddoc.processing.entities.ExpenseExtractionResult;
 import com.clouddoc.processing.entities.ExpenseReviewAuditEvent;
+import com.clouddoc.processing.entities.ProcessingJob;
+import com.clouddoc.processing.entities.ProcessingJobStatus;
 import com.clouddoc.processing.entities.ReviewAuditAction;
 import com.clouddoc.processing.entities.ReviewDecision;
 import com.clouddoc.processing.entities.ValidationStatus;
 import com.clouddoc.processing.repositories.ExpenseExtractionResultRepository;
 import com.clouddoc.processing.repositories.ExpenseReviewAuditEventRepository;
+import com.clouddoc.processing.repositories.ProcessingJobRepository;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -72,20 +75,26 @@ public class ProcessingResultReviewService {
 
     private final ExpenseExtractionResultRepository resultRepository;
     private final ExpenseReviewAuditEventRepository auditRepository;
+    private final ProcessingJobRepository jobRepository;
     private final CompanyAccessService companyAccessService;
+    private final ProcessingStatusService processingStatusService;
     private final DeterministicInvoiceValidator validator;
     private final ObjectMapper objectMapper;
 
     public ProcessingResultReviewService(
             ExpenseExtractionResultRepository resultRepository,
             ExpenseReviewAuditEventRepository auditRepository,
+            ProcessingJobRepository jobRepository,
             CompanyAccessService companyAccessService,
+            ProcessingStatusService processingStatusService,
             DeterministicInvoiceValidator validator,
             ObjectMapper objectMapper
     ) {
         this.resultRepository = resultRepository;
         this.auditRepository = auditRepository;
+        this.jobRepository = jobRepository;
         this.companyAccessService = companyAccessService;
+        this.processingStatusService = processingStatusService;
         this.validator = validator;
         this.objectMapper = objectMapper;
     }
@@ -121,6 +130,16 @@ public class ProcessingResultReviewService {
         String correctedJson = writeJson(correctedSnapshot);
         FinancialValidationReport report = validator.validate(correctedSnapshot, companyId, documentId);
         result.applyCorrection(correctedJson, report.status(), writeJson(report.issues()));
+        ProcessingJob job = findJob(result);
+        ProcessingJobStatus postCorrectionStatus = job.getStatus() == ProcessingJobStatus.COMPLETED
+                && report.status() != ValidationStatus.VALID
+                ? ProcessingJobStatus.REVIEW_REQUIRED
+                : job.getStatus();
+        processingStatusService.transition(
+                job,
+                postCorrectionStatus,
+                report.status(),
+                ReviewDecision.PENDING);
         auditRepository.save(new ExpenseReviewAuditEvent(
                 UUID.randomUUID(),
                 result.getId(),
@@ -161,6 +180,12 @@ public class ProcessingResultReviewService {
         String currentJson = result.getCurrentResultJson();
         Instant now = Instant.now();
         result.recordDecision(decision, jwt.getSubject(), now);
+        ProcessingJob job = findJob(result);
+        processingStatusService.transition(
+                job,
+                decision == ReviewDecision.APPROVED ? ProcessingJobStatus.COMPLETED : ProcessingJobStatus.REJECTED,
+                result.getValidationStatus(),
+                decision);
         auditRepository.save(new ExpenseReviewAuditEvent(
                 UUID.randomUUID(),
                 result.getId(),
@@ -183,6 +208,11 @@ public class ProcessingResultReviewService {
     private ExpenseExtractionResult findResultForUpdate(UUID companyId, UUID documentId) {
         return resultRepository.findForUpdateByDocumentIdAndCompanyId(documentId, companyId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Processing result not found"));
+    }
+
+    private ProcessingJob findJob(ExpenseExtractionResult result) {
+        return jobRepository.findForUpdateById(result.getProcessingJobId())
+                .orElseThrow(() -> new IllegalStateException("Processing job for result was not found"));
     }
 
     private void requirePendingDecision(ExpenseExtractionResult result) {

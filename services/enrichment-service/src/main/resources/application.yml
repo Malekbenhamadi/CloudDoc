@@ -1,0 +1,47 @@
+server:
+  port: ${SERVER_PORT:8084}
+
+spring:
+  application:
+    name: enrichment-service
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/enrichment_service}
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+  flyway:
+    enabled: true
+
+aws:
+  region: ${AWS_REGION}
+  bedrock:
+    model-id: ${BEDROCK_MODEL_ID}
+  sqs:
+    expense-enrichment-queue-url: ${EXPENSE_ENRICHMENT_QUEUE_URL}
+
+security:
+  jwt:
+    issuer: ${IDENTITY_JWT_ISSUER:https://identity.clouddoc.local}
+    jwk-set-uri: ${IDENTITY_JWKS_URI:http://localhost:8081/.well-known/jwks.json}
+
+messaging:
+  sqs:
+    poll-delay-ms: ${SQS_POLL_DELAY_MS:1000}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+info:
+  app:
+    name: CloudDoc Enrichment Service
+    description: Asynchronous expense categorization and enrichment

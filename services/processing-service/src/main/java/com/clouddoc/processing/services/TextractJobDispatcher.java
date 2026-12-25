@@ -25,19 +25,22 @@ public class TextractJobDispatcher {
     private final String s3Bucket;
     private final String completionTopicArn;
     private final String notificationRoleArn;
+    private final ProcessingStatusService processingStatusService;
 
     public TextractJobDispatcher(
             ProcessingJobRepository processingJobRepository,
             TextractExpenseAnalysisClient textractClient,
             @Value("${aws.s3.bucket}") String s3Bucket,
             @Value("${aws.textract.completion-topic-arn}") String completionTopicArn,
-            @Value("${aws.textract.notification-role-arn}") String notificationRoleArn
+            @Value("${aws.textract.notification-role-arn}") String notificationRoleArn,
+            ProcessingStatusService processingStatusService
     ) {
         this.processingJobRepository = processingJobRepository;
         this.textractClient = textractClient;
         this.s3Bucket = s3Bucket;
         this.completionTopicArn = completionTopicArn;
         this.notificationRoleArn = notificationRoleArn;
+        this.processingStatusService = processingStatusService;
     }
 
     @Transactional
@@ -65,6 +68,7 @@ public class TextractJobDispatcher {
                 throw new IllegalStateException("Textract returned an empty analysis job ID");
             }
             job.markTextractSubmitted(textractJobId, Instant.now());
+            processingStatusService.transition(job, ProcessingJobStatus.PROCESSING, null, null);
         } catch (RuntimeException exception) {
             String error = exception.getMessage() == null
                     ? exception.getClass().getSimpleName()

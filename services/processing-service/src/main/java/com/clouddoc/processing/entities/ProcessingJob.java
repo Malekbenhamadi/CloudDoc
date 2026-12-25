@@ -38,7 +38,7 @@ public class ProcessingJob {
     private String textractJobId;
 
     @Enumerated(EnumType.STRING)
-    @Column(nullable = false, length = 30)
+    @Column(name = "processing_status", nullable = false, length = 30)
     private ProcessingJobStatus status;
 
     @Enumerated(EnumType.STRING)
@@ -56,6 +56,9 @@ public class ProcessingJob {
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
+
+    @Column(name = "status_changed_at", nullable = false)
+    private Instant statusChangedAt;
 
     @Column(name = "textract_submitted_at")
     private Instant textractSubmittedAt;
@@ -85,6 +88,7 @@ public class ProcessingJob {
         this.textractStatus = TextractSubmissionStatus.NOT_STARTED;
         this.textractResultStatus = TextractResultStatus.PENDING;
         this.createdAt = createdAt;
+        this.statusChangedAt = createdAt;
         this.nextAttemptAt = createdAt;
     }
 
@@ -136,6 +140,10 @@ public class ProcessingJob {
         return createdAt;
     }
 
+    public Instant getStatusChangedAt() {
+        return statusChangedAt;
+    }
+
     public Instant getTextractSubmittedAt() {
         return textractSubmittedAt;
     }
@@ -161,6 +169,35 @@ public class ProcessingJob {
     public void markTextractResult(TextractResultStatus resultStatus) {
         this.textractResultStatus = resultStatus;
         this.lastError = null;
+    }
+
+    public boolean transitionTo(ProcessingJobStatus nextStatus, Instant changedAt) {
+        if (status == nextStatus) {
+            return false;
+        }
+        boolean allowed = switch (status) {
+            case QUEUED -> nextStatus == ProcessingJobStatus.PROCESSING;
+            case PROCESSING -> nextStatus == ProcessingJobStatus.VALIDATING
+                    || nextStatus == ProcessingJobStatus.FAILED;
+            case VALIDATING -> nextStatus == ProcessingJobStatus.COMPLETED
+                    || nextStatus == ProcessingJobStatus.REVIEW_REQUIRED
+                    || nextStatus == ProcessingJobStatus.FAILED;
+            case COMPLETED -> nextStatus == ProcessingJobStatus.REVIEW_REQUIRED
+                    || nextStatus == ProcessingJobStatus.REJECTED;
+            case REVIEW_REQUIRED -> nextStatus == ProcessingJobStatus.COMPLETED
+                    || nextStatus == ProcessingJobStatus.REJECTED;
+            case FAILED, REJECTED -> false;
+        };
+        if (!allowed) {
+            throw new IllegalStateException("Unsupported processing status transition: " + status + " -> " + nextStatus);
+        }
+        status = nextStatus;
+        statusChangedAt = changedAt;
+        return true;
+    }
+
+    public void touchStatus(Instant changedAt) {
+        statusChangedAt = changedAt;
     }
 
     public void markTextractFailure(String error) {

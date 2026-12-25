@@ -1,20 +1,31 @@
 package com.clouddoc.processing;
 
 import com.clouddoc.contracts.events.DocumentUploadedEvent;
+import com.clouddoc.contracts.events.ExpenseEnrichmentRequestedEvent;
+import com.clouddoc.contracts.events.ProcessingStatusChangedEvent;
 import com.clouddoc.processing.clients.TextractExpenseAnalysisClient;
 import com.clouddoc.processing.dto.TextractAnalysisSnapshot;
 import com.clouddoc.processing.dto.TextractCompletionNotification;
 import com.clouddoc.processing.entities.ExpenseExtractionResult;
+import com.clouddoc.processing.entities.ExpenseEnrichmentOutboxEvent;
 import com.clouddoc.processing.entities.ProcessingJob;
 import com.clouddoc.processing.entities.ProcessingJobStatus;
+import com.clouddoc.processing.entities.ProcessingStatusOutboxEvent;
 import com.clouddoc.processing.entities.TextractResultStatus;
 import com.clouddoc.processing.entities.TextractSubmissionStatus;
 import com.clouddoc.processing.entities.ValidationStatus;
 import com.clouddoc.processing.handlers.DocumentUploadedEventHandler;
 import com.clouddoc.processing.handlers.TextractCompletionHandler;
 import com.clouddoc.processing.repositories.ExpenseExtractionResultRepository;
+import com.clouddoc.processing.repositories.ExpenseEnrichmentOutboxEventRepository;
 import com.clouddoc.processing.repositories.ExpenseReviewAuditEventRepository;
 import com.clouddoc.processing.repositories.ProcessingJobRepository;
+import com.clouddoc.processing.repositories.ProcessingStatusOutboxEventRepository;
+import com.clouddoc.processing.messaging.ProcessingStatusMessageSender;
+import com.clouddoc.processing.messaging.ExpenseEnrichmentMessageSender;
+import com.clouddoc.processing.services.ProcessingStatusOutboxPublisher;
+import com.clouddoc.processing.services.ExpenseEnrichmentOutboxPublisher;
+import com.clouddoc.processing.services.ProcessingStatusService;
 import com.clouddoc.processing.services.TextractJobDispatcher;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -66,7 +77,13 @@ class ProcessingServiceApplicationTests {
     private ExpenseExtractionResultRepository extractionResultRepository;
 
     @Autowired
+    private ExpenseEnrichmentOutboxEventRepository enrichmentOutboxEventRepository;
+
+    @Autowired
     private ExpenseReviewAuditEventRepository reviewAuditEventRepository;
+
+    @Autowired
+    private ProcessingStatusOutboxEventRepository statusOutboxEventRepository;
 
     @Autowired
     private ObjectMapper objectMapper;
@@ -80,12 +97,31 @@ class ProcessingServiceApplicationTests {
     @Autowired
     private TextractCompletionHandler textractCompletionHandler;
 
+    @Autowired
+    private ProcessingStatusService processingStatusService;
+
+    @Autowired
+    private ProcessingStatusOutboxPublisher statusOutboxPublisher;
+
+    @Autowired
+    private FakeProcessingStatusMessageSender fakeProcessingStatusMessageSender;
+
+    @Autowired
+    private ExpenseEnrichmentOutboxPublisher enrichmentOutboxPublisher;
+
+    @Autowired
+    private FakeExpenseEnrichmentMessageSender fakeExpenseEnrichmentMessageSender;
+
     @BeforeEach
     void clearProcessingJobs() {
+        enrichmentOutboxEventRepository.deleteAll();
+        statusOutboxEventRepository.deleteAll();
         reviewAuditEventRepository.deleteAll();
         extractionResultRepository.deleteAll();
         processingJobRepository.deleteAll();
         fakeTextractExpenseAnalysisClient.clear();
+        fakeProcessingStatusMessageSender.clear();
+        fakeExpenseEnrichmentMessageSender.clear();
     }
 
     private ProcessingJob createCompletedResult(UUID companyId, TextractAnalysisSnapshot snapshot) {
@@ -138,6 +174,10 @@ class ProcessingServiceApplicationTests {
         return "/api/v1/companies/" + companyId + "/documents/" + documentId + "/processing-result";
     }
 
+    private String statusPath(UUID companyId, UUID documentId) {
+        return "/api/v1/companies/" + companyId + "/documents/" + documentId + "/processing-status";
+    }
+
     private RequestPostProcessor companyToken(UUID companyId, String role) {
         return jwt().jwt(token -> token
                 .subject("test-" + role)
@@ -166,6 +206,8 @@ class ProcessingServiceApplicationTests {
         assertEquals(documentId, job.getDocumentId());
         assertEquals(companyId, job.getCompanyId());
         assertEquals(ProcessingJobStatus.QUEUED, job.getStatus());
+        assertEquals(1, statusOutboxEventRepository.countByProcessingJobId(job.getId()));
+        assertEquals(ProcessingJobStatus.QUEUED.name(), statusEvent(job.getId()).status());
     }
 
     @Test
@@ -186,6 +228,44 @@ class ProcessingServiceApplicationTests {
     }
 
     @Test
+    void textractPersistenceWritesASeparateEnrichmentRequestOutboxEvent() throws Exception {
+        UUID companyId = UUID.randomUUID();
+        TextractAnalysisSnapshot snapshot = new TextractAnalysisSnapshot(
+                "1.0",
+                1,
+                List.of(new TextractAnalysisSnapshot.ExpenseDocumentSnapshot(
+                        1,
+                        List.of(
+                                field("VENDOR_NAME", "Acme Ltd", null),
+                                field("INVOICE_RECEIPT_DATE", "2024-01-02", null),
+                                field("TOTAL", "100.00", "USD")),
+                        List.of(new TextractAnalysisSnapshot.LineItemGroupSnapshot(
+                                1,
+                                List.of(List.of(field("ITEM", "Cloud backup subscription", null))))),
+                        List.of())));
+
+        ProcessingJob job = createCompletedResult(companyId, snapshot);
+
+        assertEquals(1, enrichmentOutboxEventRepository.count());
+        ExpenseEnrichmentOutboxEvent outboxEvent = enrichmentOutboxEventRepository.findAll().get(0);
+        ExpenseEnrichmentRequestedEvent event = objectMapper.readValue(
+                outboxEvent.getPayload(),
+                ExpenseEnrichmentRequestedEvent.class);
+        assertEquals(ExpenseEnrichmentRequestedEvent.EXPENSE_ENRICHMENT_REQUESTED, event.eventType());
+        assertEquals(job.getDocumentId(), event.documentId());
+        assertEquals(companyId, event.companyId());
+        assertEquals("Acme Ltd", event.sourceData().vendor());
+        assertEquals(List.of("Cloud backup subscription"), event.sourceData().lineItemDescriptions());
+
+        assertTrue(enrichmentOutboxPublisher.publishNext());
+        assertEquals(1, fakeExpenseEnrichmentMessageSender.messages().size());
+        assertEquals(outboxEvent.getPayload(), fakeExpenseEnrichmentMessageSender.messages().get(0));
+        assertEquals(snapshot, objectMapper.readValue(
+                extractionResultRepository.findByProcessingJobId(job.getId()).orElseThrow().getRawResultJson(),
+                TextractAnalysisSnapshot.class));
+    }
+
+    @Test
     void queuedJobStartsTextractAndPersistsSubmissionDetails() {
         UUID documentId = UUID.randomUUID();
         UUID companyId = UUID.randomUUID();
@@ -195,7 +275,7 @@ class ProcessingServiceApplicationTests {
         assertTrue(textractJobDispatcher.startNextQueuedJob());
 
         ProcessingJob submittedJob = processingJobRepository.findById(queuedJob.getId()).orElseThrow();
-        assertEquals(ProcessingJobStatus.QUEUED, submittedJob.getStatus());
+        assertEquals(ProcessingJobStatus.PROCESSING, submittedJob.getStatus());
         assertEquals(TextractSubmissionStatus.SUBMITTED, submittedJob.getTextractStatus());
         assertEquals("textract-job-" + queuedJob.getId(), submittedJob.getTextractJobId());
         assertNotNull(submittedJob.getTextractSubmittedAt());
@@ -212,6 +292,7 @@ class ProcessingServiceApplicationTests {
         assertEquals(
                 "arn:aws:iam::123456789012:role/textract-notifications",
                 request.notificationRoleArn());
+        assertEquals(2, statusOutboxEventRepository.countByProcessingJobId(queuedJob.getId()));
         assertFalse(textractJobDispatcher.startNextQueuedJob());
     }
 
@@ -285,6 +366,7 @@ class ProcessingServiceApplicationTests {
 
         ProcessingJob failedJob = processingJobRepository.findById(job.getId()).orElseThrow();
         assertEquals(TextractResultStatus.FAILED, failedJob.getTextractResultStatus());
+        assertEquals(ProcessingJobStatus.FAILED, failedJob.getStatus());
         assertEquals("Unsupported document", failedJob.getLastError());
         assertEquals(0, extractionResultRepository.count());
     }
@@ -298,6 +380,7 @@ class ProcessingServiceApplicationTests {
 
         ProcessingJob completedJob = processingJobRepository.findById(job.getId()).orElseThrow();
         assertEquals(TextractResultStatus.PARTIAL_SUCCESS, completedJob.getTextractResultStatus());
+        assertEquals(ProcessingJobStatus.REVIEW_REQUIRED, completedJob.getStatus());
         assertEquals(1, extractionResultRepository.count());
     }
 
@@ -315,6 +398,12 @@ class ProcessingServiceApplicationTests {
                 .andExpect(jsonPath("$.reviewDecision").value("PENDING"))
                 .andExpect(jsonPath("$.currentResult.expenseDocuments[0].summaryFields[0].value")
                         .value("Acme Ltd"));
+
+        mockMvc.perform(get(statusPath(companyId, job.getDocumentId()))
+                        .with(companyToken(companyId, "EMPLOYEE")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("COMPLETED"))
+                .andExpect(jsonPath("$.validationStatus").value("VALID"));
 
         mockMvc.perform(get(resultPath(companyId, job.getDocumentId())))
                 .andExpect(status().isUnauthorized());
@@ -375,6 +464,8 @@ class ProcessingServiceApplicationTests {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.reviewDecision").value("APPROVED"))
                 .andExpect(jsonPath("$.reviewedBy").value("test-REVIEWER"));
+        assertEquals(ProcessingJobStatus.COMPLETED,
+                processingJobRepository.findById(job.getId()).orElseThrow().getStatus());
 
         mockMvc.perform(post(resultPath(companyId, job.getDocumentId()) + "/review")
                         .with(companyToken(companyId, "COMPANY_ADMIN"))
@@ -413,6 +504,53 @@ class ProcessingServiceApplicationTests {
                 .andExpect(jsonPath("$.validationStatus").value("VALID"));
     }
 
+    @Test
+    void statusEventOutboxRetriesAndPublishesTheStatusContract() throws Exception {
+        UUID documentId = UUID.randomUUID();
+        UUID companyId = UUID.randomUUID();
+        eventHandler.handle(event(documentId, companyId, UUID.randomUUID()));
+        ProcessingJob job = processingJobRepository.findByDocumentIdAndCompanyId(documentId, companyId)
+                .orElseThrow();
+
+        fakeProcessingStatusMessageSender.failNext();
+        assertTrue(statusOutboxPublisher.publishNext());
+        ProcessingStatusOutboxEvent failedEvent = statusOutboxEventRepository.findAll().get(0);
+        assertEquals(1, failedEvent.getAttemptCount());
+        assertEquals("Simulated status send failure", failedEvent.getLastError());
+        assertFalse(statusOutboxPublisher.publishNext());
+
+        processingStatusService.transition(job, ProcessingJobStatus.PROCESSING, null, null);
+        assertTrue(statusOutboxPublisher.publishNext());
+        ProcessingStatusChangedEvent published = objectMapper.readValue(
+                fakeProcessingStatusMessageSender.messages().get(0),
+                ProcessingStatusChangedEvent.class);
+        assertEquals(ProcessingStatusChangedEvent.PROCESSING_STATUS_CHANGED, published.eventType());
+        assertEquals(job.getId(), published.processingJobId());
+        assertEquals(ProcessingJobStatus.QUEUED.name(), published.previousStatus());
+        assertEquals(ProcessingJobStatus.PROCESSING.name(), published.status());
+        assertNotNull(published.changedAt());
+    }
+
+    @Test
+    void processingStatusEndpointRequiresAuthenticationAndCompanyMembership() throws Exception {
+        UUID companyId = UUID.randomUUID();
+        ProcessingJob job = submittedJob(companyId);
+
+        mockMvc.perform(get(statusPath(companyId, job.getDocumentId())))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get(statusPath(companyId, job.getDocumentId()))
+                        .with(companyToken(UUID.randomUUID(), "COMPANY_ADMIN")))
+                .andExpect(status().isForbidden());
+    }
+
+    private ProcessingStatusChangedEvent statusEvent(UUID processingJobId) throws Exception {
+        ProcessingStatusOutboxEvent event = statusOutboxEventRepository.findAll().stream()
+                .filter(outboxEvent -> outboxEvent.getProcessingJobId().equals(processingJobId))
+                .findFirst()
+                .orElseThrow();
+        return objectMapper.readValue(event.getPayload(), ProcessingStatusChangedEvent.class);
+    }
+
     private ProcessingJob submittedJob() {
         return submittedJob(UUID.randomUUID());
     }
@@ -428,7 +566,9 @@ class ProcessingServiceApplicationTests {
                 ProcessingJobStatus.QUEUED,
                 Instant.now());
         job.markTextractSubmitted("textract-job-" + jobId, Instant.now());
-        return processingJobRepository.save(job);
+        ProcessingJob savedJob = processingJobRepository.save(job);
+        processingStatusService.transition(savedJob, ProcessingJobStatus.PROCESSING, null, null);
+        return savedJob;
     }
 
     private TextractCompletionNotification notification(ProcessingJob job, String status, String message) {
@@ -457,6 +597,62 @@ class ProcessingServiceApplicationTests {
         @Bean
         FakeTextractExpenseAnalysisClient fakeTextractExpenseAnalysisClient() {
             return new FakeTextractExpenseAnalysisClient();
+        }
+
+        @Bean
+        FakeProcessingStatusMessageSender fakeProcessingStatusMessageSender() {
+            return new FakeProcessingStatusMessageSender();
+        }
+
+        @Bean
+        FakeExpenseEnrichmentMessageSender fakeExpenseEnrichmentMessageSender() {
+            return new FakeExpenseEnrichmentMessageSender();
+        }
+    }
+
+    static class FakeExpenseEnrichmentMessageSender implements ExpenseEnrichmentMessageSender {
+
+        private final List<String> messages = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+        @Override
+        public void send(String messageBody) {
+            messages.add(messageBody);
+        }
+
+        void clear() {
+            messages.clear();
+        }
+
+        List<String> messages() {
+            return List.copyOf(messages);
+        }
+    }
+
+    static class FakeProcessingStatusMessageSender implements ProcessingStatusMessageSender {
+
+        private final List<String> messages = new java.util.concurrent.CopyOnWriteArrayList<>();
+        private volatile boolean failNext;
+
+        @Override
+        public void send(String messageBody) {
+            if (failNext) {
+                failNext = false;
+                throw new IllegalStateException("Simulated status send failure");
+            }
+            messages.add(messageBody);
+        }
+
+        void failNext() {
+            failNext = true;
+        }
+
+        void clear() {
+            messages.clear();
+            failNext = false;
+        }
+
+        List<String> messages() {
+            return List.copyOf(messages);
         }
     }
 

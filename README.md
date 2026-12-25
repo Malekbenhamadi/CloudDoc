@@ -635,3 +635,27 @@ Example decision request:
   "reason": "Reviewed against the original invoice"
 }
 ```
+
+## 7.9 Processing Status and Notifications
+
+Document upload status remains owned by Document Service. Once Processing Service accepts the upload event, it exposes the processing lifecycle through:
+
+- `GET /api/v1/companies/{companyId}/documents/{documentId}/processing-status`
+
+The endpoint is authenticated and company-scoped, and returns the processing status, Textract submission/result statuses, validation/review outcomes when available, the latest error, and the last status update time. Lifecycle values are `QUEUED`, `PROCESSING`, `VALIDATING`, `COMPLETED`, `REVIEW_REQUIRED`, `FAILED`, and `REJECTED`. A valid Textract result completes automatically; partial results and validation findings await review. Reviewer approval completes the job, while rejection marks it `REJECTED`.
+
+Every lifecycle change is written to a transactional outbox with the job update, then published at least once to the SQS queue configured by `PROCESSING_STATUS_QUEUE_URL`. Consumers should deduplicate using the event ID. Configure a dead-letter queue and grant the Processing Service role `sqs:SendMessage` on the status-events queue. The status endpoint provides in-app status information; email delivery is intentionally left for a later phase.
+
+## 7.10 Bedrock Expense Enrichment
+
+After a Textract result is persisted, Processing Service writes an `EXPENSE_ENRICHMENT_REQUESTED` event to its own transactional outbox. It publishes the event at least once to the standard SQS queue configured by `EXPENSE_ENRICHMENT_QUEUE_URL`. Configure a redrive policy and dead-letter queue. The event contains the result, document, and company identifiers plus only the extracted vendor and bounded line-item descriptions; it does not send the original Textract snapshot, dates, currency, totals, or Textract blocks to Bedrock.
+
+The separate Enrichment Service consumes the queue, calls Bedrock Converse with the configured `BEDROCK_MODEL_ID`, validates the response against a fixed expense-category vocabulary and strict JSON shape, then persists category, normalized vendor, and a short summary in its own database. Enrichment records are idempotent by extraction result ID. AI output is a suggestion only: it is never merged into or used to change the Textract snapshot or financial values. The chosen Bedrock model must be enabled for the configured AWS account and Region.
+
+Company members can read an available suggestion from:
+
+- `GET /api/v1/companies/{companyId}/documents/{documentId}/enrichment`
+
+The endpoint verifies the same RS256 issuer/JWKS settings and company-membership claim as the other services. It returns `404` until enrichment succeeds. The Processing Service's status endpoint continues to report extraction and review lifecycle; enrichment is an independent asynchronous result.
+
+Set `EXPENSE_ENRICHMENT_QUEUE_URL` in both services, plus `BEDROCK_MODEL_ID`, `AWS_REGION`, and the Enrichment Service database settings. Grant the Processing Service role `sqs:SendMessage` on the queue. Grant the Enrichment Service role `sqs:ReceiveMessage` and `sqs:DeleteMessage` on the queue and `bedrock:InvokeModel` for the selected model. The Enrichment Service listens on port `8084` by default.

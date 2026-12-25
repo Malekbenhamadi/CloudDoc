@@ -26,6 +26,8 @@ public interface ExpenseExtractionResultRepository extends JpaRepository<Expense
 
     boolean existsByProcessingJobId(UUID processingJobId);
 
+    Optional<ExpenseExtractionResult> findByProcessingJobId(UUID processingJobId);
+
     List<ExpenseExtractionResult> findAllByCompanyIdAndDocumentIdNotOrderByCreatedAtDesc(
             UUID companyId,
             UUID documentId);

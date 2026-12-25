@@ -26,6 +26,8 @@ aws:
   sqs:
     document-uploaded-queue-url: ${DOCUMENT_UPLOADED_QUEUE_URL}
     textract-completion-queue-url: ${TEXTRACT_COMPLETION_QUEUE_URL}
+    processing-status-events-queue-url: ${PROCESSING_STATUS_QUEUE_URL}
+    expense-enrichment-queue-url: ${EXPENSE_ENRICHMENT_QUEUE_URL}
   textract:
     completion-topic-arn: ${TEXTRACT_COMPLETION_TOPIC_ARN}
     notification-role-arn: ${TEXTRACT_NOTIFICATION_ROLE_ARN}
@@ -43,6 +45,10 @@ messaging:
     poll-delay-ms: ${SQS_POLL_DELAY_MS:1000}
   textract:
     dispatch-delay-ms: ${TEXTRACT_DISPATCH_DELAY_MS:1000}
+  status-outbox:
+    dispatch-delay-ms: ${STATUS_OUTBOX_DISPATCH_DELAY_MS:1000}
+  enrichment-outbox:
+    dispatch-delay-ms: ${ENRICHMENT_OUTBOX_DISPATCH_DELAY_MS:1000}
 
 management:
   endpoints:

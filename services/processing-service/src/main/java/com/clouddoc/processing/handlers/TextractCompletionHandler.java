@@ -37,16 +37,20 @@ public class TextractCompletionHandler {
         }
 
         switch (notification.status() == null ? "" : notification.status()) {
-            case "SUCCEEDED" -> completionService.persistResults(
-                    notification.jobId(),
-                    TextractResultStatus.SUCCEEDED,
-                    textractClient.getExpenseAnalysis(notification.jobId()));
-            case "PARTIAL_SUCCESS" -> completionService.persistResults(
-                    notification.jobId(),
-                    TextractResultStatus.PARTIAL_SUCCESS,
-                    textractClient.getExpenseAnalysis(notification.jobId()));
+            case "SUCCEEDED" -> retrieveAndPersist(notification.jobId(), TextractResultStatus.SUCCEEDED);
+            case "PARTIAL_SUCCESS" -> retrieveAndPersist(notification.jobId(), TextractResultStatus.PARTIAL_SUCCESS);
             case "FAILED" -> completionService.markFailed(notification.jobId(), notification.statusMessage());
             default -> throw new IllegalArgumentException("Unsupported Textract completion status");
         }
+    }
+
+    private void retrieveAndPersist(String textractJobId, TextractResultStatus resultStatus) {
+        if (!completionService.markValidating(textractJobId)) {
+            return;
+        }
+        completionService.persistResults(
+                textractJobId,
+                resultStatus,
+                textractClient.getExpenseAnalysis(textractJobId));
     }
 }
