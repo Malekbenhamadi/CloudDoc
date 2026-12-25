@@ -571,3 +571,11 @@ All Java microservices use the same layer-oriented packages beneath their servic
 | `config` | Framework, security, and infrastructure configuration |
 
 Keep infrastructure adapters in focused packages when needed, such as `storage` for object storage. Add packages such as `messaging` or `clients` when those integrations are introduced. Create `handlers` and `exceptions` packages when the service has classes for them rather than adding empty placeholder directories. New microservices should follow this same layout.
+
+## 7.4 Asynchronous Processing Intake
+
+When `POST /api/v1/companies/{companyId}/documents/{documentId}/complete-upload` verifies an uploaded object, the Document Service marks it `UPLOADED` and writes a `DOCUMENT_UPLOADED` event to its database outbox in the same transaction. The outbox publisher sends pending events to the SQS queue configured by `DOCUMENT_UPLOADED_QUEUE_URL`. Failed sends are retained and retried with exponential backoff; delivery is at least once, so consumers must remain idempotent.
+
+The Processing Service polls that queue, validates the event type, and creates a `QUEUED` processing job in its own database. Event ID and document ID uniqueness prevent duplicate jobs. A message is deleted from SQS only after the job transaction succeeds. Configure a standard SQS queue with a redrive policy and dead-letter queue for messages that repeatedly fail. This intake milestone does not yet invoke Textract or update the Document Service's status.
+
+Both services require `AWS_REGION`, `DOCUMENT_UPLOADED_QUEUE_URL`, and their own database settings (`DB_URL`, `DB_USERNAME`, and `DB_PASSWORD`). The runtime AWS role needs SQS send permission for the Document Service and receive/delete permissions for the Processing Service. Run the full module tests with `mvn test`; the queue publisher and consumer are replaced by test doubles, so AWS credentials are not required for tests.

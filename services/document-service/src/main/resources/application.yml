@@ -19,6 +19,12 @@ aws:
   region: ${AWS_REGION}
   s3:
     bucket: ${S3_BUCKET}
+  sqs:
+    document-uploaded-queue-url: ${DOCUMENT_UPLOADED_QUEUE_URL}
+
+messaging:
+  outbox:
+    poll-delay-ms: ${OUTBOX_POLL_DELAY_MS:1000}
 
 security:
   jwt:

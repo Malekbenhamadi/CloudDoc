@@ -27,15 +27,18 @@ public class DocumentMetadataService {
     private final DocumentMetadataRepository documentMetadataRepository;
     private final CompanyAccessService companyAccessService;
     private final DocumentObjectStorage documentObjectStorage;
+    private final DocumentOutboxService documentOutboxService;
 
     public DocumentMetadataService(
             DocumentMetadataRepository documentMetadataRepository,
             CompanyAccessService companyAccessService,
-            DocumentObjectStorage documentObjectStorage
+            DocumentObjectStorage documentObjectStorage,
+            DocumentOutboxService documentOutboxService
     ) {
         this.documentMetadataRepository = documentMetadataRepository;
         this.companyAccessService = companyAccessService;
         this.documentObjectStorage = documentObjectStorage;
+        this.documentOutboxService = documentOutboxService;
     }
 
     @Transactional
@@ -91,6 +94,7 @@ public class DocumentMetadataService {
         }
 
         document.markUploaded();
+        documentOutboxService.recordUploaded(document);
         return toResponse(document);
     }
 

@@ -1,0 +1,40 @@
+server:
+  port: ${SERVER_PORT:8083}
+
+spring:
+  application:
+    name: processing-service
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/processing_service}
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+  flyway:
+    enabled: true
+
+aws:
+  region: ${AWS_REGION}
+  sqs:
+    document-uploaded-queue-url: ${DOCUMENT_UPLOADED_QUEUE_URL}
+
+messaging:
+  sqs:
+    poll-delay-ms: ${SQS_POLL_DELAY_MS:1000}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+info:
+  app:
+    name: CloudDoc Processing Service
+    description: Asynchronous document processing job intake

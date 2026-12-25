@@ -18,8 +18,10 @@
     <name>CloudDoc Services</name>
 
     <modules>
+        <module>contracts/document-events</module>
         <module>services/identity-service</module>
         <module>services/document-service</module>
+        <module>services/processing-service</module>
     </modules>
 
     <properties>

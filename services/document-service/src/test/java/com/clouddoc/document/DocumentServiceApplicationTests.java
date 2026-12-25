@@ -1,7 +1,12 @@
 package com.clouddoc.document;
 
+import com.clouddoc.contracts.events.DocumentUploadedEvent;
 import com.clouddoc.document.dto.CreateDocumentRequest;
+import com.clouddoc.document.entities.DocumentOutboxEvent;
 import com.clouddoc.document.entities.DocumentType;
+import com.clouddoc.document.messaging.OutboxMessageSender;
+import com.clouddoc.document.repositories.DocumentOutboxEventRepository;
+import com.clouddoc.document.services.DocumentOutboxPublisher;
 import com.clouddoc.document.storage.DocumentObjectStorage;
 import com.clouddoc.document.storage.PresignedUpload;
 import com.clouddoc.document.storage.StoredObjectMetadata;
@@ -14,10 +19,14 @@ import com.nimbusds.jose.jwk.RSAKey;
 import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
 import org.springframework.security.oauth2.jwt.JwtClaimsSet;
@@ -30,9 +39,6 @@ import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Import;
-import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
@@ -44,17 +50,20 @@ import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.interfaces.RSAPrivateKey;
 import java.security.interfaces.RSAPublicKey;
-import java.time.Instant;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -82,6 +91,21 @@ class DocumentServiceApplicationTests {
 
     @Autowired
     private FakeDocumentObjectStorage fakeObjectStorage;
+
+    @Autowired
+    private DocumentOutboxEventRepository outboxEventRepository;
+
+    @Autowired
+    private DocumentOutboxPublisher documentOutboxPublisher;
+
+    @Autowired
+    private FakeOutboxMessageSender fakeOutboxMessageSender;
+
+    @BeforeEach
+    void clearOutboxTestState() {
+        outboxEventRepository.deleteAll();
+        fakeOutboxMessageSender.clear();
+    }
 
     @DynamicPropertySource
     static void jwksProperties(DynamicPropertyRegistry registry) {
@@ -167,6 +191,7 @@ class DocumentServiceApplicationTests {
         mockMvc.perform(post(documentPath(companyId) + "/" + documentId + "/complete-upload")
                         .header("Authorization", "Bearer " + token))
                 .andExpect(status().isConflict());
+        assertEquals(0, outboxEventRepository.countByDocumentId(documentId));
 
         fakeObjectStorage.upload(uploadUrl, new StoredObjectMetadata(2048, "application/pdf"));
         mockMvc.perform(post(documentPath(companyId) + "/" + documentId + "/complete-upload")
@@ -178,6 +203,49 @@ class DocumentServiceApplicationTests {
                         .header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("UPLOADED"));
+
+        assertEquals(1, outboxEventRepository.countByDocumentId(documentId));
+        assertTrue(documentOutboxPublisher.publishNext());
+        assertEquals(1, fakeOutboxMessageSender.messages().size());
+        DocumentUploadedEvent event = objectMapper.readValue(
+                fakeOutboxMessageSender.messages().get(0),
+                DocumentUploadedEvent.class);
+        assertEquals(documentId, event.documentId());
+        assertEquals(companyId, event.companyId());
+        assertEquals(DocumentUploadedEvent.DOCUMENT_UPLOADED, event.eventType());
+        DocumentOutboxEvent publishedEvent = outboxEventRepository.findAll().stream()
+                .filter(outboxEvent -> outboxEvent.getDocumentId().equals(documentId))
+                .findFirst()
+                .orElseThrow();
+        assertNotNull(publishedEvent.getPublishedAt());
+        assertFalse(documentOutboxPublisher.publishNext());
+    }
+
+    @Test
+    void failedOutboxPublishIsRecordedForRetry() throws Exception {
+        UUID companyId = UUID.randomUUID();
+        String token = createCompanyToken(companyId, "EMPLOYEE");
+        JsonNode upload = initiateUpload(companyId, token, "retry.pdf");
+        UUID documentId = UUID.fromString(upload.path("document").path("id").asText());
+        fakeObjectStorage.upload(
+                upload.path("uploadUrl").asText(),
+                new StoredObjectMetadata(2048, "application/pdf"));
+
+        mockMvc.perform(post(documentPath(companyId) + "/" + documentId + "/complete-upload")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk());
+
+        fakeOutboxMessageSender.failNext();
+        assertTrue(documentOutboxPublisher.publishNext());
+
+        DocumentOutboxEvent outboxEvent = outboxEventRepository.findAll().stream()
+                .filter(event -> event.getDocumentId().equals(documentId))
+                .findFirst()
+                .orElseThrow();
+        assertEquals(1, outboxEvent.getAttemptCount());
+        assertEquals("Simulated SQS send failure", outboxEvent.getLastError());
+        assertNull(outboxEvent.getPublishedAt());
+        assertFalse(documentOutboxPublisher.publishNext());
     }
 
     @Test
@@ -348,6 +416,39 @@ class DocumentServiceApplicationTests {
         @Bean
         FakeDocumentObjectStorage fakeDocumentObjectStorage() {
             return new FakeDocumentObjectStorage();
+        }
+
+        @Bean
+        FakeOutboxMessageSender fakeOutboxMessageSender() {
+            return new FakeOutboxMessageSender();
+        }
+    }
+
+    static class FakeOutboxMessageSender implements OutboxMessageSender {
+
+        private final List<String> messages = new java.util.concurrent.CopyOnWriteArrayList<>();
+        private volatile boolean failNext;
+
+        @Override
+        public void send(String messageBody) {
+            if (failNext) {
+                failNext = false;
+                throw new IllegalStateException("Simulated SQS send failure");
+            }
+            messages.add(messageBody);
+        }
+
+        void failNext() {
+            failNext = true;
+        }
+
+        void clear() {
+            messages.clear();
+            failNext = false;
+        }
+
+        List<String> messages() {
+            return List.copyOf(messages);
         }
     }
 
