@@ -49,7 +49,7 @@ export class AuthService {
     return !!membership && roles.includes(membership.role);
   }
 
-  get isExpired(): boolean {
+  isSessionValid(): boolean { return !!this.tokenState() && Date.now() < this.expiresAt; }\n\n  get isExpired(): boolean {
     return !!this.tokenState() && Date.now() >= this.expiresAt;
   }
 }
