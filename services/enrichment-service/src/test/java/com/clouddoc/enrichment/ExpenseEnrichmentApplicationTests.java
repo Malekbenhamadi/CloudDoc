@@ -2,11 +2,18 @@ package com.clouddoc.enrichment;
 
 import com.clouddoc.contracts.events.ExpenseEnrichmentRequestedEvent;
 import com.clouddoc.contracts.events.ExpenseEnrichmentRequestedEvent.ExpenseSourceData;
+import com.clouddoc.contracts.events.ExpenseEnrichmentStatusChangedEvent;
+import com.clouddoc.contracts.events.ExpenseCategory;
 import com.clouddoc.enrichment.clients.ExpenseEnricher;
 import com.clouddoc.enrichment.dto.ExpenseEnrichmentSuggestion;
-import com.clouddoc.enrichment.entities.ExpenseCategory;
+import com.clouddoc.enrichment.entities.ExpenseEnrichmentStatus;
+import com.clouddoc.enrichment.entities.ExpenseEnrichmentStatusOutboxEvent;
+import com.clouddoc.enrichment.messaging.ExpenseEnrichmentStatusMessageSender;
 import com.clouddoc.enrichment.repositories.ExpenseEnrichmentRepository;
+import com.clouddoc.enrichment.repositories.ExpenseEnrichmentStatusOutboxEventRepository;
 import com.clouddoc.enrichment.services.ExpenseEnrichmentService;
+import com.clouddoc.enrichment.services.ExpenseEnrichmentStatusOutboxPublisher;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -26,6 +33,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -44,6 +52,18 @@ class ExpenseEnrichmentApplicationTests {
     private ExpenseEnrichmentRepository enrichmentRepository;
 
     @Autowired
+    private ExpenseEnrichmentStatusOutboxEventRepository statusOutboxRepository;
+
+    @Autowired
+    private ExpenseEnrichmentStatusOutboxPublisher statusOutboxPublisher;
+
+    @Autowired
+    private FakeExpenseEnrichmentStatusMessageSender fakeStatusMessageSender;
+
+    @Autowired
+    private ObjectMapper objectMapper;
+
+    @Autowired
     private FakeExpenseEnricher fakeExpenseEnricher;
 
     @Autowired
@@ -51,8 +71,10 @@ class ExpenseEnrichmentApplicationTests {
 
     @BeforeEach
     void clearEnrichments() {
+        statusOutboxRepository.deleteAll();
         enrichmentRepository.deleteAll();
         fakeExpenseEnricher.clear();
+        fakeStatusMessageSender.clear();
     }
 
     @Test
@@ -64,6 +86,7 @@ class ExpenseEnrichmentApplicationTests {
                 ExpenseEnrichmentRequestedEvent.EXPENSE_ENRICHMENT_REQUESTED,
                 UUID.randomUUID(),
                 resultId,
+                UUID.randomUUID(),
                 documentId,
                 companyId,
                 new ExpenseSourceData("Acme Ltd", List.of("Cloud storage")),
@@ -74,10 +97,22 @@ class ExpenseEnrichmentApplicationTests {
 
         assertEquals(1, fakeExpenseEnricher.calls());
         assertEquals(1, enrichmentRepository.count());
+        assertEquals(1, statusOutboxRepository.count());
+        ExpenseEnrichmentStatusOutboxEvent outboxEvent = statusOutboxRepository.findAll().get(0);
+        ExpenseEnrichmentStatusChangedEvent changedEvent = objectMapper.readValue(
+                outboxEvent.getPayload(),
+                ExpenseEnrichmentStatusChangedEvent.class);
+        assertEquals(ExpenseEnrichmentStatusChangedEvent.COMPLETED, changedEvent.status());
+        assertEquals(resultId, changedEvent.resultId());
+        assertEquals(ExpenseEnrichmentStatus.COMPLETED,
+                enrichmentRepository.findAll().get(0).getStatus());
+        assertTrue(statusOutboxPublisher.publishNext());
+        assertEquals(1, fakeStatusMessageSender.messages().size());
         mockMvc.perform(get(enrichmentPath(companyId, documentId))
                         .with(companyToken(companyId)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.resultId").value(resultId.toString()))
+                .andExpect(jsonPath("$.status").value("COMPLETED"))
                 .andExpect(jsonPath("$.category").value("SOFTWARE"))
                 .andExpect(jsonPath("$.normalizedVendor").value("Acme"))
                 .andExpect(jsonPath("$.summary").value("Cloud storage subscription"));
@@ -90,6 +125,7 @@ class ExpenseEnrichmentApplicationTests {
         UUID documentId = UUID.randomUUID();
         ExpenseEnrichmentRequestedEvent event = new ExpenseEnrichmentRequestedEvent(
                 ExpenseEnrichmentRequestedEvent.EXPENSE_ENRICHMENT_REQUESTED,
+                UUID.randomUUID(),
                 UUID.randomUUID(),
                 UUID.randomUUID(),
                 documentId,
@@ -111,10 +147,33 @@ class ExpenseEnrichmentApplicationTests {
                 UUID.randomUUID(),
                 UUID.randomUUID(),
                 UUID.randomUUID(),
+                UUID.randomUUID(),
                 new ExpenseSourceData(null, List.of()),
                 Instant.now());
         assertThrows(IllegalArgumentException.class, () -> enrichmentService.handle(event, "test-model"));
         assertEquals(0, enrichmentRepository.count());
+    }
+
+    @Test
+    void recordsFinalBedrockFailureAsNonBlockingOutcome() throws Exception {
+        ExpenseEnrichmentRequestedEvent event = new ExpenseEnrichmentRequestedEvent(
+                ExpenseEnrichmentRequestedEvent.EXPENSE_ENRICHMENT_REQUESTED,
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                new ExpenseSourceData("Acme Ltd", List.of()),
+                Instant.now());
+
+        enrichmentService.markFailed(event, "test-model");
+
+        assertEquals(ExpenseEnrichmentStatus.FAILED, enrichmentRepository.findAll().get(0).getStatus());
+        ExpenseEnrichmentStatusChangedEvent statusEvent = objectMapper.readValue(
+                statusOutboxRepository.findAll().get(0).getPayload(),
+                ExpenseEnrichmentStatusChangedEvent.class);
+        assertEquals(ExpenseEnrichmentStatusChangedEvent.FAILED, statusEvent.status());
+        assertEquals(null, statusEvent.category());
     }
 
     private String enrichmentPath(UUID companyId, UUID documentId) {
@@ -135,6 +194,29 @@ class ExpenseEnrichmentApplicationTests {
         @Bean
         FakeExpenseEnricher fakeExpenseEnricher() {
             return new FakeExpenseEnricher();
+        }
+
+        @Bean
+        FakeExpenseEnrichmentStatusMessageSender fakeExpenseEnrichmentStatusMessageSender() {
+            return new FakeExpenseEnrichmentStatusMessageSender();
+        }
+    }
+
+    static class FakeExpenseEnrichmentStatusMessageSender implements ExpenseEnrichmentStatusMessageSender {
+
+        private final java.util.List<String> messages = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+        @Override
+        public void send(String messageBody) {
+            messages.add(messageBody);
+        }
+
+        void clear() {
+            messages.clear();
+        }
+
+        java.util.List<String> messages() {
+            return java.util.List.copyOf(messages);
         }
     }
 

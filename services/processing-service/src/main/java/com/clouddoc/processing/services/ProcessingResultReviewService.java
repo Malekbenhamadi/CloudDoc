@@ -219,6 +219,11 @@ public class ProcessingResultReviewService {
         if (result.getReviewDecision() != ReviewDecision.PENDING) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Processing result has already been decided");
         }
+        if (findJob(result).getStatus() == ProcessingJobStatus.ENRICHING) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "Processing result cannot be reviewed until enrichment finishes");
+        }
     }
 
     private TextractAnalysisSnapshot applyCorrections(

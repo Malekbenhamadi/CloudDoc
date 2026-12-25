@@ -1,6 +1,6 @@
 package com.clouddoc.enrichment.dto;
 
-import com.clouddoc.enrichment.entities.ExpenseCategory;
+import com.clouddoc.contracts.events.ExpenseCategory;
 
 public record ExpenseEnrichmentSuggestion(
         ExpenseCategory category,

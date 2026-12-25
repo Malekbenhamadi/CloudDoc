@@ -28,6 +28,7 @@ aws:
     textract-completion-queue-url: ${TEXTRACT_COMPLETION_QUEUE_URL}
     processing-status-events-queue-url: ${PROCESSING_STATUS_QUEUE_URL}
     expense-enrichment-queue-url: ${EXPENSE_ENRICHMENT_QUEUE_URL}
+    expense-enrichment-status-queue-url: ${PROCESSING_ENRICHMENT_STATUS_QUEUE_URL}
   textract:
     completion-topic-arn: ${TEXTRACT_COMPLETION_TOPIC_ARN}
     notification-role-arn: ${TEXTRACT_NOTIFICATION_ROLE_ARN}

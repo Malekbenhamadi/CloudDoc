@@ -72,6 +72,7 @@ public class ProcessingStatusService {
                 job.getCompanyId(),
                 job.getDocumentId(),
                 job.getStatus(),
+                job.getEnrichmentStatus(),
                 job.getTextractStatus(),
                 job.getTextractResultStatus(),
                 result == null ? null : result.getValidationStatus(),

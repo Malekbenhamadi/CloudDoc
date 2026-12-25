@@ -13,6 +13,7 @@ public record ProcessingStatusChangedEvent(
         String status,
         String validationStatus,
         String reviewDecision,
+        String enrichmentStatus,
         Instant changedAt
 ) {
 

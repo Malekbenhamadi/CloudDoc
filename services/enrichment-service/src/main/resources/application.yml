@@ -21,6 +21,7 @@ aws:
     model-id: ${BEDROCK_MODEL_ID}
   sqs:
     expense-enrichment-queue-url: ${EXPENSE_ENRICHMENT_QUEUE_URL}
+    expense-enrichment-status-queue-url: ${PROCESSING_ENRICHMENT_STATUS_QUEUE_URL}
 
 security:
   jwt:
@@ -30,6 +31,9 @@ security:
 messaging:
   sqs:
     poll-delay-ms: ${SQS_POLL_DELAY_MS:1000}
+    max-receive-count: ${ENRICHMENT_MAX_RECEIVE_COUNT:5}
+  status-outbox:
+    dispatch-delay-ms: ${STATUS_OUTBOX_DISPATCH_DELAY_MS:1000}
 
 management:
   endpoints:

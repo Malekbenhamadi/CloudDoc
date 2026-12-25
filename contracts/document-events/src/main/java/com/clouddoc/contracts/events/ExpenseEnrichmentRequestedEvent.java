@@ -8,6 +8,7 @@ public record ExpenseEnrichmentRequestedEvent(
         String eventType,
         UUID eventId,
         UUID resultId,
+        UUID processingJobId,
         UUID documentId,
         UUID companyId,
         ExpenseSourceData sourceData,

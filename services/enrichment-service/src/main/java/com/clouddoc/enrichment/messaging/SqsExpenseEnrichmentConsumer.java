@@ -13,6 +13,7 @@ import org.springframework.stereotype.Component;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.DeleteMessageRequest;
 import software.amazon.awssdk.services.sqs.model.Message;
+import software.amazon.awssdk.services.sqs.model.MessageSystemAttributeName;
 import software.amazon.awssdk.services.sqs.model.ReceiveMessageRequest;
 
 @Component
@@ -26,19 +27,22 @@ public class SqsExpenseEnrichmentConsumer {
     private final ExpenseEnrichmentService enrichmentService;
     private final String queueUrl;
     private final String modelId;
+    private final int maxReceiveCount;
 
     public SqsExpenseEnrichmentConsumer(
             SqsClient sqsClient,
             ObjectMapper objectMapper,
             ExpenseEnrichmentService enrichmentService,
             @Value("${aws.sqs.expense-enrichment-queue-url}") String queueUrl,
-            @Value("${aws.bedrock.model-id}") String modelId
+            @Value("${aws.bedrock.model-id}") String modelId,
+            @Value("${messaging.sqs.max-receive-count:5}") int maxReceiveCount
     ) {
         this.sqsClient = sqsClient;
         this.objectMapper = objectMapper;
         this.enrichmentService = enrichmentService;
         this.queueUrl = queueUrl;
         this.modelId = modelId;
+        this.maxReceiveCount = maxReceiveCount;
     }
 
     @Scheduled(fixedDelayString = "${messaging.sqs.poll-delay-ms:1000}")
@@ -48,6 +52,7 @@ public class SqsExpenseEnrichmentConsumer {
                 .maxNumberOfMessages(5)
                 .waitTimeSeconds(10)
                 .visibilityTimeout(120)
+                .messageSystemAttributeNames(MessageSystemAttributeName.APPROXIMATE_RECEIVE_COUNT)
                 .build());
         for (Message message : response.messages()) {
             handleMessage(message);
@@ -55,20 +60,52 @@ public class SqsExpenseEnrichmentConsumer {
     }
 
     private void handleMessage(Message message) {
+        ExpenseEnrichmentRequestedEvent event;
         try {
-            ExpenseEnrichmentRequestedEvent event =
-                    objectMapper.readValue(message.body(), ExpenseEnrichmentRequestedEvent.class);
-            enrichmentService.handle(event, modelId);
-            sqsClient.deleteMessage(DeleteMessageRequest.builder()
-                    .queueUrl(queueUrl)
-                    .receiptHandle(message.receiptHandle())
-                    .build());
+            event = objectMapper.readValue(message.body(), ExpenseEnrichmentRequestedEvent.class);
         } catch (JsonProcessingException exception) {
             LOGGER.error("Received an invalid expense enrichment message {}; leaving it for queue redrive",
                     message.messageId(), exception);
-        } catch (RuntimeException exception) {
-            LOGGER.error("Failed to process expense enrichment message {}; leaving it for retry",
-                    message.messageId(), exception);
+            return;
         }
+
+        try {
+            enrichmentService.handle(event, modelId);
+            deleteMessage(message);
+        } catch (RuntimeException exception) {
+            if (receiveCount(message) >= maxReceiveCount) {
+                try {
+                    enrichmentService.markFailed(event, modelId);
+                    deleteMessage(message);
+                    LOGGER.error("Expense enrichment failed after {} receives for message {}",
+                            maxReceiveCount, message.messageId(), exception);
+                } catch (RuntimeException failureException) {
+                    LOGGER.error("Could not persist final enrichment failure for message {}; leaving it for retry",
+                            message.messageId(), failureException);
+                }
+            } else {
+                LOGGER.error("Failed to process expense enrichment message {}; leaving it for retry",
+                        message.messageId(), exception);
+            }
+        }
+    }
+
+    private int receiveCount(Message message) {
+        String value = message.attributes().get(MessageSystemAttributeName.APPROXIMATE_RECEIVE_COUNT);
+        if (value == null) {
+            return 1;
+        }
+        try {
+            return Integer.parseInt(value);
+        } catch (NumberFormatException exception) {
+            throw new IllegalStateException("SQS returned an invalid approximate receive count", exception);
+        }
+    }
+
+    private void deleteMessage(Message message) {
+        sqsClient.deleteMessage(DeleteMessageRequest.builder()
+                .queueUrl(queueUrl)
+                .receiptHandle(message.receiptHandle())
+                .build());
     }
 }

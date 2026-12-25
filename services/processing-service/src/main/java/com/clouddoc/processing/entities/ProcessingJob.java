@@ -60,6 +60,16 @@ public class ProcessingJob {
     @Column(name = "status_changed_at", nullable = false)
     private Instant statusChangedAt;
 
+    @Enumerated(EnumType.STRING)
+    @Column(name = "enrichment_status", nullable = false, length = 30)
+    private EnrichmentStatus enrichmentStatus;
+
+    @Column(name = "enrichment_category", length = 40)
+    private String enrichmentCategory;
+
+    @Column(name = "completed_at")
+    private Instant completedAt;
+
     @Column(name = "textract_submitted_at")
     private Instant textractSubmittedAt;
 
@@ -90,6 +100,7 @@ public class ProcessingJob {
         this.createdAt = createdAt;
         this.statusChangedAt = createdAt;
         this.nextAttemptAt = createdAt;
+        this.enrichmentStatus = EnrichmentStatus.NOT_STARTED;
     }
 
     public UUID getId() {
@@ -144,6 +155,18 @@ public class ProcessingJob {
         return statusChangedAt;
     }
 
+    public EnrichmentStatus getEnrichmentStatus() {
+        return enrichmentStatus;
+    }
+
+    public String getEnrichmentCategory() {
+        return enrichmentCategory;
+    }
+
+    public Instant getCompletedAt() {
+        return completedAt;
+    }
+
     public Instant getTextractSubmittedAt() {
         return textractSubmittedAt;
     }
@@ -179,7 +202,9 @@ public class ProcessingJob {
             case QUEUED -> nextStatus == ProcessingJobStatus.PROCESSING;
             case PROCESSING -> nextStatus == ProcessingJobStatus.VALIDATING
                     || nextStatus == ProcessingJobStatus.FAILED;
-            case VALIDATING -> nextStatus == ProcessingJobStatus.COMPLETED
+            case VALIDATING -> nextStatus == ProcessingJobStatus.ENRICHING
+                    || nextStatus == ProcessingJobStatus.FAILED;
+            case ENRICHING -> nextStatus == ProcessingJobStatus.COMPLETED
                     || nextStatus == ProcessingJobStatus.REVIEW_REQUIRED
                     || nextStatus == ProcessingJobStatus.FAILED;
             case COMPLETED -> nextStatus == ProcessingJobStatus.REVIEW_REQUIRED
@@ -193,7 +218,34 @@ public class ProcessingJob {
         }
         status = nextStatus;
         statusChangedAt = changedAt;
+        if (completedAt == null && switch (nextStatus) {
+            case COMPLETED, REVIEW_REQUIRED, FAILED, REJECTED -> true;
+            default -> false;
+        }) {
+            completedAt = changedAt;
+        }
         return true;
+    }
+
+    public void markEnrichmentPending() {
+        enrichmentStatus = EnrichmentStatus.PENDING;
+        enrichmentCategory = null;
+    }
+
+    public void markEnrichmentCompleted(String category) {
+        if (enrichmentStatus != EnrichmentStatus.PENDING) {
+            throw new IllegalStateException("Enrichment is not pending");
+        }
+        enrichmentStatus = EnrichmentStatus.COMPLETED;
+        enrichmentCategory = category;
+    }
+
+    public void markEnrichmentFailed() {
+        if (enrichmentStatus != EnrichmentStatus.PENDING) {
+            throw new IllegalStateException("Enrichment is not pending");
+        }
+        enrichmentStatus = EnrichmentStatus.FAILED;
+        enrichmentCategory = null;
     }
 
     public void touchStatus(Instant changedAt) {

@@ -3,6 +3,7 @@ ALTER TABLE processing_jobs
         CHECK (processing_status IN (
             'QUEUED',
             'PROCESSING',
+            'ENRICHING',
             'VALIDATING',
             'COMPLETED',
             'REVIEW_REQUIRED',

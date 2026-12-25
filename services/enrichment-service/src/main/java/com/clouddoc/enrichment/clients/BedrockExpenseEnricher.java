@@ -1,8 +1,8 @@
 package com.clouddoc.enrichment.clients;
 
 import com.clouddoc.contracts.events.ExpenseEnrichmentRequestedEvent.ExpenseSourceData;
+import com.clouddoc.contracts.events.ExpenseCategory;
 import com.clouddoc.enrichment.dto.ExpenseEnrichmentSuggestion;
-import com.clouddoc.enrichment.entities.ExpenseCategory;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;

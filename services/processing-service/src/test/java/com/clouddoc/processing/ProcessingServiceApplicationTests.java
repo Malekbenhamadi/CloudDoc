@@ -2,12 +2,14 @@ package com.clouddoc.processing;
 
 import com.clouddoc.contracts.events.DocumentUploadedEvent;
 import com.clouddoc.contracts.events.ExpenseEnrichmentRequestedEvent;
+import com.clouddoc.contracts.events.ExpenseEnrichmentStatusChangedEvent;
 import com.clouddoc.contracts.events.ProcessingStatusChangedEvent;
 import com.clouddoc.processing.clients.TextractExpenseAnalysisClient;
 import com.clouddoc.processing.dto.TextractAnalysisSnapshot;
 import com.clouddoc.processing.dto.TextractCompletionNotification;
 import com.clouddoc.processing.entities.ExpenseExtractionResult;
 import com.clouddoc.processing.entities.ExpenseEnrichmentOutboxEvent;
+import com.clouddoc.processing.entities.EnrichmentStatus;
 import com.clouddoc.processing.entities.ProcessingJob;
 import com.clouddoc.processing.entities.ProcessingJobStatus;
 import com.clouddoc.processing.entities.ProcessingStatusOutboxEvent;
@@ -25,6 +27,7 @@ import com.clouddoc.processing.messaging.ProcessingStatusMessageSender;
 import com.clouddoc.processing.messaging.ExpenseEnrichmentMessageSender;
 import com.clouddoc.processing.services.ProcessingStatusOutboxPublisher;
 import com.clouddoc.processing.services.ExpenseEnrichmentOutboxPublisher;
+import com.clouddoc.processing.services.ExpenseEnrichmentOutcomeService;
 import com.clouddoc.processing.services.ProcessingStatusService;
 import com.clouddoc.processing.services.TextractJobDispatcher;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -42,6 +45,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -110,6 +114,9 @@ class ProcessingServiceApplicationTests {
     private ExpenseEnrichmentOutboxPublisher enrichmentOutboxPublisher;
 
     @Autowired
+    private ExpenseEnrichmentOutcomeService enrichmentOutcomeService;
+
+    @Autowired
     private FakeExpenseEnrichmentMessageSender fakeExpenseEnrichmentMessageSender;
 
     @BeforeEach
@@ -124,11 +131,106 @@ class ProcessingServiceApplicationTests {
         fakeExpenseEnrichmentMessageSender.clear();
     }
 
+    @Test
+    void companyAnalyticsReturnsCountsAndCurrencySeparatedExpenseMetricsForRequestedWindow() throws Exception {
+        UUID companyId = UUID.randomUUID();
+        createCompletedResult(companyId, validInvoiceSnapshot("2024-01-02", "USD"));
+        createCompletedResult(companyId, validInvoiceSnapshot("2024-01-03", "EUR", "INV-002"));
+        createCompletedResult(companyId, validInvoiceSnapshot("not-a-date"));
+
+        ProcessingJob failedJob = submittedJob(companyId);
+        textractCompletionHandler.handle(notification(failedJob, "FAILED", "Textract failed"));
+
+        LocalDate today = LocalDate.now(java.time.ZoneOffset.UTC);
+        LocalDate from = today.withDayOfMonth(1).minusMonths(11);
+        mockMvc.perform(get(analyticsPath(companyId))
+                        .param("from", from.toString())
+                        .param("to", today.toString())
+                        .with(companyToken(companyId, "COMPANY_ADMIN")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalUploadedDocuments").value(4))
+                .andExpect(jsonPath("$.successfullyProcessedDocuments").value(2))
+                .andExpect(jsonPath("$.documentsRequiringReview").value(1))
+                .andExpect(jsonPath("$.failedProcessingJobs").value(1))
+                .andExpect(jsonPath("$.recordedExpenseCount").value(2))
+                .andExpect(jsonPath("$.totalRecordedExpenses[0].currency").value("EUR"))
+                .andExpect(jsonPath("$.totalRecordedExpenses[0].amount").value(100.00))
+                .andExpect(jsonPath("$.totalRecordedExpenses[1].currency").value("USD"))
+                .andExpect(jsonPath("$.totalRecordedExpenses[1].amount").value(100.00))
+                .andExpect(jsonPath("$.expensesByCategory[0].category").value("OTHER"))
+                .andExpect(jsonPath("$.expensesByCategory[0].expenseCount").value(2))
+                .andExpect(jsonPath("$.monthlyExpenseTrends.length()").value(2))
+                .andExpect(jsonPath("$.averageProcessingTimeSeconds").isNumber());
+    }
+
+    @Test
+    void analyticsRejectsAnInvertedDateRange() throws Exception {
+        UUID companyId = UUID.randomUUID();
+        mockMvc.perform(get(analyticsPath(companyId))
+                        .param("from", "2026-02-01")
+                        .param("to", "2026-01-01")
+                        .with(companyToken(companyId, "EMPLOYEE")))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void companyAnalyticsDefaultsToTheTrailingTwelveMonths() throws Exception {
+        UUID companyId = UUID.randomUUID();
+        LocalDate today = LocalDate.now(java.time.ZoneOffset.UTC);
+
+        mockMvc.perform(get(analyticsPath(companyId))
+                        .with(companyToken(companyId, "COMPANY_ADMIN")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.from").value(today.minusMonths(12).toString()))
+                .andExpect(jsonPath("$.to").value(today.toString()));
+    }
+
     private ProcessingJob createCompletedResult(UUID companyId, TextractAnalysisSnapshot snapshot) {
         ProcessingJob job = submittedJob(companyId);
         fakeTextractExpenseAnalysisClient.setSnapshot(snapshot);
         textractCompletionHandler.handle(notification(job, "SUCCEEDED", null));
-        return job;
+        completeEnrichment(job, ExpenseEnrichmentStatusChangedEvent.COMPLETED, "OTHER");
+        return processingJobRepository.findById(job.getId()).orElseThrow();
+    }
+
+    private void completeEnrichment(ProcessingJob job, String outcome, String category) {
+        try {
+            enrichmentOutcomeService.handle(statusEventFor(job, outcome, category));
+        } catch (Exception exception) {
+            throw new IllegalStateException("Could not simulate enrichment outcome", exception);
+        }
+    }
+
+    private ExpenseEnrichmentStatusChangedEvent statusEventFor(
+            ProcessingJob job,
+            String outcome,
+            String category
+    ) throws Exception {
+        ExpenseEnrichmentOutboxEvent requestOutbox = enrichmentOutboxEventRepository.findAll().stream()
+                .filter(event -> event.getProcessingJobId().equals(job.getId()))
+                .findFirst()
+                .orElseThrow();
+        ExpenseEnrichmentRequestedEvent request = objectMapper.readValue(
+                requestOutbox.getPayload(),
+                ExpenseEnrichmentRequestedEvent.class);
+        return new ExpenseEnrichmentStatusChangedEvent(
+                ExpenseEnrichmentStatusChangedEvent.EXPENSE_ENRICHMENT_STATUS_CHANGED,
+                UUID.randomUUID(),
+                request.eventId(),
+                request.resultId(),
+                request.processingJobId(),
+                request.documentId(),
+                request.companyId(),
+                outcome,
+                category,
+                Instant.now());
+    }
+
+    private ProcessingJob createEnrichmentPendingJob(UUID companyId, TextractAnalysisSnapshot snapshot) {
+        ProcessingJob job = submittedJob(companyId);
+        fakeTextractExpenseAnalysisClient.setSnapshot(snapshot);
+        textractCompletionHandler.handle(notification(job, "SUCCEEDED", null));
+        return processingJobRepository.findById(job.getId()).orElseThrow();
     }
 
     private TextractAnalysisSnapshot validInvoiceSnapshot() {
@@ -136,6 +238,14 @@ class ProcessingServiceApplicationTests {
     }
 
     private TextractAnalysisSnapshot validInvoiceSnapshot(String date) {
+        return validInvoiceSnapshot(date, "USD");
+    }
+
+    private TextractAnalysisSnapshot validInvoiceSnapshot(String date, String currency) {
+        return validInvoiceSnapshot(date, currency, "INV-001");
+    }
+
+    private TextractAnalysisSnapshot validInvoiceSnapshot(String date, String currency, String invoiceNumber) {
         return new TextractAnalysisSnapshot(
                 "1.0",
                 1,
@@ -144,11 +254,11 @@ class ProcessingServiceApplicationTests {
                         List.of(
                                 field("VENDOR_NAME", "Acme Ltd", null),
                                 field("INVOICE_RECEIPT_DATE", date, null),
-                                field("INVOICE_RECEIPT_ID", "INV-001", null),
-                                field("CURRENCY", "USD", null),
-                                field("SUBTOTAL", "90.00", "USD"),
-                                field("TAX", "10.00", "USD"),
-                                field("TOTAL", "100.00", "USD")),
+                                field("INVOICE_RECEIPT_ID", invoiceNumber, null),
+                                field("CURRENCY", currency, null),
+                                field("SUBTOTAL", "90.00", currency),
+                                field("TAX", "10.00", currency),
+                                field("TOTAL", "100.00", currency)),
                         List.of(),
                         List.of())));
     }
@@ -176,6 +286,10 @@ class ProcessingServiceApplicationTests {
 
     private String statusPath(UUID companyId, UUID documentId) {
         return "/api/v1/companies/" + companyId + "/documents/" + documentId + "/processing-status";
+    }
+
+    private String analyticsPath(UUID companyId) {
+        return "/api/v1/companies/" + companyId + "/analytics";
     }
 
     private RequestPostProcessor companyToken(UUID companyId, String role) {
@@ -380,7 +494,8 @@ class ProcessingServiceApplicationTests {
 
         ProcessingJob completedJob = processingJobRepository.findById(job.getId()).orElseThrow();
         assertEquals(TextractResultStatus.PARTIAL_SUCCESS, completedJob.getTextractResultStatus());
-        assertEquals(ProcessingJobStatus.REVIEW_REQUIRED, completedJob.getStatus());
+        assertEquals(ProcessingJobStatus.ENRICHING, completedJob.getStatus());
+        assertEquals(EnrichmentStatus.PENDING, completedJob.getEnrichmentStatus());
         assertEquals(1, extractionResultRepository.count());
     }
 
@@ -403,6 +518,7 @@ class ProcessingServiceApplicationTests {
                         .with(companyToken(companyId, "EMPLOYEE")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("COMPLETED"))
+                .andExpect(jsonPath("$.enrichmentStatus").value("COMPLETED"))
                 .andExpect(jsonPath("$.validationStatus").value("VALID"));
 
         mockMvc.perform(get(resultPath(companyId, job.getDocumentId())))
@@ -410,6 +526,35 @@ class ProcessingServiceApplicationTests {
         mockMvc.perform(get(resultPath(otherCompanyId, job.getDocumentId()))
                         .with(companyToken(otherCompanyId, "COMPANY_ADMIN")))
                 .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void processingStatusTracksEnrichmentAndNonBlockingFailure() throws Exception {
+        UUID companyId = UUID.randomUUID();
+        ProcessingJob job = createEnrichmentPendingJob(companyId, validInvoiceSnapshot());
+
+        assertEquals(ProcessingJobStatus.ENRICHING, job.getStatus());
+        assertEquals(EnrichmentStatus.PENDING, job.getEnrichmentStatus());
+        mockMvc.perform(post(resultPath(companyId, job.getDocumentId()) + "/review")
+                        .with(companyToken(companyId, "REVIEWER"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"action": "APPROVE", "reason": "Wait for AI"}
+                                """))
+                .andExpect(status().isConflict());
+
+        completeEnrichment(job, ExpenseEnrichmentStatusChangedEvent.FAILED, null);
+
+        ProcessingJob updated = processingJobRepository.findById(job.getId()).orElseThrow();
+        assertEquals(ProcessingJobStatus.COMPLETED, updated.getStatus());
+        assertEquals(EnrichmentStatus.FAILED, updated.getEnrichmentStatus());
+        assertNotNull(updated.getCompletedAt());
+        try {
+            assertFalse(enrichmentOutcomeService.handle(
+                    statusEventFor(job, ExpenseEnrichmentStatusChangedEvent.FAILED, null)));
+        } catch (Exception exception) {
+            throw new IllegalStateException("Could not create duplicate enrichment outcome", exception);
+        }
     }
 
     @Test

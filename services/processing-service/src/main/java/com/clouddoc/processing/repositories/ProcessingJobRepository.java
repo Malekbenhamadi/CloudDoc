@@ -29,6 +29,11 @@ public interface ProcessingJobRepository extends JpaRepository<ProcessingJob, UU
 
     Optional<ProcessingJob> findByDocumentIdAndCompanyId(UUID documentId, UUID companyId);
 
+    List<ProcessingJob> findAllByCompanyIdAndCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAsc(
+            UUID companyId,
+            Instant startInclusive,
+            Instant endExclusive);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select job from ProcessingJob job where job.id = :id")
     Optional<ProcessingJob> findForUpdateById(@Param("id") UUID id);

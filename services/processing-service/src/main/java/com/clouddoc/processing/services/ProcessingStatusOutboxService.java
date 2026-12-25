@@ -45,6 +45,7 @@ public class ProcessingStatusOutboxService {
                 job.getStatus().name(),
                 validationStatus == null ? null : validationStatus.name(),
                 reviewDecision == null ? null : reviewDecision.name(),
+                job.getEnrichmentStatus().name(),
                 changedAt);
         try {
             outboxRepository.save(new ProcessingStatusOutboxEvent(

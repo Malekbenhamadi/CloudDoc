@@ -1,6 +1,6 @@
 package com.clouddoc.enrichment.clients;
 
-import com.clouddoc.enrichment.entities.ExpenseCategory;
+import com.clouddoc.contracts.events.ExpenseCategory;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 

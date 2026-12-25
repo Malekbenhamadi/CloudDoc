@@ -41,6 +41,7 @@ public class ExpenseEnrichmentOutboxService {
                 ExpenseEnrichmentRequestedEvent.EXPENSE_ENRICHMENT_REQUESTED,
                 UUID.randomUUID(),
                 resultId,
+                job.getId(),
                 job.getDocumentId(),
                 job.getCompanyId(),
                 sourceData(snapshot),

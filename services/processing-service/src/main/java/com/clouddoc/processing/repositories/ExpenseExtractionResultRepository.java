@@ -28,6 +28,11 @@ public interface ExpenseExtractionResultRepository extends JpaRepository<Expense
 
     Optional<ExpenseExtractionResult> findByProcessingJobId(UUID processingJobId);
 
+    List<ExpenseExtractionResult> findAllByCompanyIdAndCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAsc(
+            UUID companyId,
+            java.time.Instant startInclusive,
+            java.time.Instant endExclusive);
+
     List<ExpenseExtractionResult> findAllByCompanyIdAndDocumentIdNotOrderByCreatedAtDesc(
             UUID companyId,
             UUID documentId);

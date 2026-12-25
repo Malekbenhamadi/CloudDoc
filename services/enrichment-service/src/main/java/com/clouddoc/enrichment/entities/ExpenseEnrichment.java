@@ -1,5 +1,6 @@
 package com.clouddoc.enrichment.entities;
 
+import com.clouddoc.contracts.events.ExpenseCategory;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -31,13 +32,17 @@ public class ExpenseEnrichment {
     private UUID companyId;
 
     @Enumerated(EnumType.STRING)
-    @Column(nullable = false, length = 40, updatable = false)
+    @Column(nullable = false, length = 30, updatable = false)
+    private ExpenseEnrichmentStatus status;
+
+    @Enumerated(EnumType.STRING)
+    @Column(length = 40, updatable = false)
     private ExpenseCategory category;
 
-    @Column(name = "normalized_vendor", nullable = false, length = 200, updatable = false)
+    @Column(name = "normalized_vendor", length = 200, updatable = false)
     private String normalizedVendor;
 
-    @Column(nullable = false, length = 1000, updatable = false)
+    @Column(length = 1000, updatable = false)
     private String summary;
 
     @Column(name = "model_id", nullable = false, length = 255, updatable = false)
@@ -55,6 +60,7 @@ public class ExpenseEnrichment {
             UUID resultId,
             UUID documentId,
             UUID companyId,
+            ExpenseEnrichmentStatus status,
             ExpenseCategory category,
             String normalizedVendor,
             String summary,
@@ -66,6 +72,7 @@ public class ExpenseEnrichment {
         this.resultId = resultId;
         this.documentId = documentId;
         this.companyId = companyId;
+        this.status = status;
         this.category = category;
         this.normalizedVendor = normalizedVendor;
         this.summary = summary;
@@ -91,6 +98,10 @@ public class ExpenseEnrichment {
 
     public UUID getCompanyId() {
         return companyId;
+    }
+
+    public ExpenseEnrichmentStatus getStatus() {
+        return status;
     }
 
     public ExpenseCategory getCategory() {

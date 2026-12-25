@@ -1,6 +1,7 @@
 package com.clouddoc.processing.dto;
 
 import com.clouddoc.processing.entities.ProcessingJobStatus;
+import com.clouddoc.processing.entities.EnrichmentStatus;
 import com.clouddoc.processing.entities.ReviewDecision;
 import com.clouddoc.processing.entities.TextractResultStatus;
 import com.clouddoc.processing.entities.TextractSubmissionStatus;
@@ -14,6 +15,7 @@ public record ProcessingStatusResponse(
         UUID companyId,
         UUID documentId,
         ProcessingJobStatus status,
+        EnrichmentStatus enrichmentStatus,
         TextractSubmissionStatus textractSubmissionStatus,
         TextractResultStatus textractResultStatus,
         ValidationStatus validationStatus,

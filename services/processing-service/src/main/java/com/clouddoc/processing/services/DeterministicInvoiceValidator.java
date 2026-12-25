@@ -351,6 +351,15 @@ public class DeterministicInvoiceValidator {
         }
     }
 
+    public Optional<BigDecimal> parseAmount(String value, String currencyCode) {
+        if (value == null || value.isBlank()) {
+            return Optional.empty();
+        }
+        ExpenseFieldSnapshot field = new ExpenseFieldSnapshot(
+                "TOTAL", "TOTAL", null, value, null, currencyCode, null, null, false);
+        return amount(field, currencyCode);
+    }
+
     private int fractionDigits(String currencyCode) {
         if (currencyCode == null || currencyCode.isBlank()) {
             return 2;

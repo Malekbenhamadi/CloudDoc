@@ -1,4 +1,4 @@
-package com.clouddoc.enrichment.entities;
+package com.clouddoc.contracts.events;
 
 public enum ExpenseCategory {
     TRAVEL,

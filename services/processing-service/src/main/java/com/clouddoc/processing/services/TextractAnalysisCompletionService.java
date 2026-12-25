@@ -115,14 +115,11 @@ public class TextractAnalysisCompletionService {
                     objectMapper.writeValueAsString(validationReport.issues()),
                     Instant.now()));
             enrichmentOutboxService.requestEnrichment(job, resultId, snapshot);
-            ProcessingJobStatus finalStatus = resultStatus == TextractResultStatus.SUCCEEDED
-                    && validationReport.status() == ValidationStatus.VALID
-                    ? ProcessingJobStatus.COMPLETED
-                    : ProcessingJobStatus.REVIEW_REQUIRED;
             job.markTextractResult(resultStatus);
+            job.markEnrichmentPending();
             processingStatusService.transition(
                     job,
-                    finalStatus,
+                    ProcessingJobStatus.ENRICHING,
                     validationReport.status(),
                     ReviewDecision.PENDING);
         } catch (JsonProcessingException exception) {
