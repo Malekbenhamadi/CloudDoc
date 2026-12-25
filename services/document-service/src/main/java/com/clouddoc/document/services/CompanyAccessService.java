@@ -15,6 +15,7 @@ public class CompanyAccessService {
 
     private static final Set<String> COMPANY_ROLES = Set.of("COMPANY_ADMIN", "EMPLOYEE", "REVIEWER");
     private static final Set<String> DOCUMENT_CREATION_ROLES = Set.of("COMPANY_ADMIN", "EMPLOYEE");
+    private static final Set<String> DOCUMENT_DELETION_ROLES = Set.of("COMPANY_ADMIN");
 
     public void requireCompanyMember(Jwt jwt, UUID companyId) {
         requireRole(jwt, companyId, COMPANY_ROLES);
@@ -22,6 +23,10 @@ public class CompanyAccessService {
 
     public void requireDocumentCreationPermission(Jwt jwt, UUID companyId) {
         requireRole(jwt, companyId, DOCUMENT_CREATION_ROLES);
+    }
+
+    public void requireDocumentDeletionPermission(Jwt jwt, UUID companyId) {
+        requireRole(jwt, companyId, DOCUMENT_DELETION_ROLES);
     }
 
     private void requireRole(Jwt jwt, UUID companyId, Set<String> allowedRoles) {

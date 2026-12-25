@@ -541,8 +541,12 @@ The Document Service validates bearer tokens with the Identity Service's publish
 The Document Service supports these company-scoped endpoints:
 
 - `POST /api/v1/companies/{companyId}/documents` — register metadata; `COMPANY_ADMIN` and `EMPLOYEE` memberships may create records.
-- `GET /api/v1/companies/{companyId}/documents` — list that company's records; any company member may view them.
+- `GET /api/v1/companies/{companyId}/documents` — list that company's records; any company member may view them. Optional `from` and `to` ISO dates filter the inclusive UTC creation-date range; `status` and `type` filter by document status and type. `from` must not be after `to`.
 - `GET /api/v1/companies/{companyId}/documents/{documentId}` — retrieve one record, scoped to the requested company.
+- `GET /api/v1/companies/{companyId}/documents/{documentId}/download` — return a no-store response containing a 10-minute presigned download URL. The document must be `UPLOADED`.
+- `DELETE /api/v1/companies/{companyId}/documents/{documentId}` — permanently delete the S3 object and Document Service metadata; only `COMPANY_ADMIN` may delete. An unexpired upload URL prevents deletion of a `REGISTERED` document and returns `409`. Deletion does not cascade to Processing or Enrichment Service records or review history.
+
+Vendor filtering is not included in the Document Service list yet because vendor names are owned by Processing Service extraction results; it needs a cross-service search contract. Current list filters are date, document status, and document type.
 
 The request contains `originalFilename`, `mimeType` (`application/pdf`, `image/png`, or `image/jpeg`), positive `fileSize`, and `documentType` (`INVOICE` or `RECEIPT`). Creating a record returns a presigned S3 `uploadUrl`, its `expiresAt` timestamp, and the `requiredHeaders` that must accompany the upload. The record starts as `REGISTERED`.
 
@@ -551,7 +555,7 @@ To upload a document:
 1. Send the file bytes to the returned `uploadUrl` with HTTP `PUT`, using the returned `requiredHeaders` and the matching file content type and size. Do not send the file through the Document Service.
 2. After S3 accepts the `PUT`, call `POST /api/v1/companies/{companyId}/documents/{documentId}/complete-upload` with the same bearer token. The service checks the object in S3 and changes the status to `UPLOADED` only if its size and content type match the registered metadata. A missing object returns `409`; a mismatch returns `422` and the stored object is deleted. Repeating completion for an already uploaded document is safe.
 
-The upload URL expires after 10 minutes. Configure `AWS_REGION` and `S3_BUCKET` for the Document Service, and provide AWS credentials through the AWS SDK's default credential provider chain (for example, an IAM role in AWS). The service identity needs `s3:PutObject` to authorize presigned uploads, `s3:GetObject` to verify uploads, and `s3:DeleteObject` to remove mismatched objects. Configure the bucket's CORS policy to allow browser `PUT` requests from the frontend origin and the headers returned in `requiredHeaders`. Test-mode runs use an in-memory storage fake and do not require AWS credentials or a bucket.
+The upload URL expires after 10 minutes. Configure `AWS_REGION` and `S3_BUCKET` for the Document Service, and provide AWS credentials through the AWS SDK's default credential provider chain (for example, an IAM role in AWS). The service identity needs `s3:PutObject` to authorize presigned uploads, `s3:GetObject` to verify uploads and authorize downloads, and `s3:DeleteObject` to remove mismatched objects. Permanent deletion also requires `s3:ListBucketVersions` on the bucket and `s3:DeleteObjectVersion` on document objects so versioned buckets do not retain old copies. Configure the bucket's CORS policy to allow browser `PUT` requests from the frontend origin and the headers returned in `requiredHeaders`. Test-mode runs use an in-memory storage fake and do not require AWS credentials or a bucket.
 
 Company membership and role are checked from the signed JWT membership claims. The current access token lifetime is 15 minutes, so membership changes may take up to that long to affect already-issued tokens.
 

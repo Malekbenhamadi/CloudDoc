@@ -16,6 +16,8 @@ public interface DocumentOutboxEventRepository extends JpaRepository<DocumentOut
 
     long countByDocumentId(UUID documentId);
 
+    void deleteAllByDocumentId(UUID documentId);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("""
             select event from DocumentOutboxEvent event

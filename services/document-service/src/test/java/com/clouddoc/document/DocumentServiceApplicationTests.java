@@ -3,6 +3,7 @@ package com.clouddoc.document;
 import com.clouddoc.contracts.events.DocumentUploadedEvent;
 import com.clouddoc.document.dto.CreateDocumentRequest;
 import com.clouddoc.document.entities.DocumentOutboxEvent;
+import com.clouddoc.document.entities.DocumentStatus;
 import com.clouddoc.document.entities.DocumentType;
 import com.clouddoc.document.messaging.OutboxMessageSender;
 import com.clouddoc.document.repositories.DocumentOutboxEventRepository;
@@ -65,6 +66,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -177,6 +179,31 @@ class DocumentServiceApplicationTests {
     }
 
     @Test
+    void listFiltersDocumentsByDateStatusAndType() throws Exception {
+        UUID companyId = UUID.randomUUID();
+        String adminToken = createCompanyToken(companyId, "COMPANY_ADMIN");
+        initiateUpload(companyId, adminToken, "invoice.pdf");
+        JsonNode receipt = initiateUpload(companyId, adminToken, "receipt.pdf", DocumentType.RECEIPT).path("document");
+        java.time.LocalDate today = java.time.LocalDate.now(java.time.ZoneOffset.UTC);
+
+        mockMvc.perform(get(documentPath(companyId))
+                        .param("from", today.toString())
+                        .param("to", today.toString())
+                        .param("status", DocumentStatus.REGISTERED.name())
+                        .param("type", DocumentType.RECEIPT.name())
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].id").value(receipt.path("id").asText()));
+
+        mockMvc.perform(get(documentPath(companyId))
+                        .param("from", today.toString())
+                        .param("to", today.minusDays(1).toString())
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
     void uploadMustExistAndMatchMetadataBeforeItCanBeCompleted() throws Exception {
         UUID companyId = UUID.randomUUID();
         String token = createCompanyToken(companyId, "EMPLOYEE");
@@ -219,6 +246,70 @@ class DocumentServiceApplicationTests {
                 .orElseThrow();
         assertNotNull(publishedEvent.getPublishedAt());
         assertFalse(documentOutboxPublisher.publishNext());
+    }
+
+    @Test
+    void uploadedDocumentCanBeDownloadedThroughShortLivedUrl() throws Exception {
+        UUID companyId = UUID.randomUUID();
+        String token = createCompanyToken(companyId, "EMPLOYEE");
+        JsonNode upload = initiateUpload(companyId, token, "download.pdf");
+        UUID documentId = UUID.fromString(upload.path("document").path("id").asText());
+        String uploadUrl = upload.path("uploadUrl").asText();
+
+        mockMvc.perform(get(documentPath(companyId) + "/" + documentId + "/download")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isConflict());
+
+        fakeObjectStorage.upload(uploadUrl, new StoredObjectMetadata(2048, "application/pdf"));
+        mockMvc.perform(post(documentPath(companyId) + "/" + documentId + "/complete-upload")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get(documentPath(companyId) + "/" + documentId + "/download")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.downloadUrl").value(org.hamcrest.Matchers.startsWith("https://s3.test/download/")))
+                .andExpect(jsonPath("$.expiresAt").isNotEmpty());
+    }
+
+    @Test
+    void documentDeletionIsAdminOnlyAndRemovesTheStoredObjectAndMetadata() throws Exception {
+        UUID companyId = UUID.randomUUID();
+        String adminToken = createCompanyToken(companyId, "COMPANY_ADMIN");
+        JsonNode upload = initiateUpload(companyId, adminToken, "delete.pdf");
+        UUID documentId = UUID.fromString(upload.path("document").path("id").asText());
+        String uploadUrl = upload.path("uploadUrl").asText();
+        fakeObjectStorage.upload(uploadUrl, new StoredObjectMetadata(2048, "application/pdf"));
+        mockMvc.perform(post(documentPath(companyId) + "/" + documentId + "/complete-upload")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(delete(documentPath(companyId) + "/" + documentId)
+                        .header("Authorization", "Bearer " + createCompanyToken(companyId, "EMPLOYEE")))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(delete(documentPath(companyId) + "/" + documentId)
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isNoContent());
+
+        assertFalse(fakeObjectStorage.hasObjectForUploadUrl(uploadUrl));
+        mockMvc.perform(get(documentPath(companyId) + "/" + documentId)
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isNotFound());
+        assertEquals(0, outboxEventRepository.countByDocumentId(documentId));
+    }
+
+    @Test
+    void registeredDocumentCannotBeDeletedWhileItsUploadUrlIsValid() throws Exception {
+        UUID companyId = UUID.randomUUID();
+        String adminToken = createCompanyToken(companyId, "COMPANY_ADMIN");
+        JsonNode document = createDocument(companyId, adminToken, "active-upload.pdf");
+        UUID documentId = UUID.fromString(document.path("id").asText());
+
+        mockMvc.perform(delete(documentPath(companyId) + "/" + documentId)
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isConflict());
     }
 
     @Test
@@ -354,10 +445,19 @@ class DocumentServiceApplicationTests {
     }
 
     private JsonNode initiateUpload(UUID companyId, String token, String filename) throws Exception {
+        return initiateUpload(companyId, token, filename, DocumentType.INVOICE);
+    }
+
+    private JsonNode initiateUpload(
+            UUID companyId,
+            String token,
+            String filename,
+            DocumentType documentType
+    ) throws Exception {
         MvcResult result = mockMvc.perform(post(documentPath(companyId))
                         .header("Authorization", "Bearer " + token)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(documentRequest(filename)))
+                        .content(documentRequest(filename, documentType)))
                 .andExpect(status().isCreated())
                 .andExpect(header().string("Cache-Control", "no-store"))
                 .andReturn();
@@ -365,11 +465,15 @@ class DocumentServiceApplicationTests {
     }
 
     private String documentRequest(String filename) throws Exception {
+        return documentRequest(filename, DocumentType.INVOICE);
+    }
+
+    private String documentRequest(String filename, DocumentType documentType) throws Exception {
         return objectMapper.writeValueAsString(new CreateDocumentRequest(
                 filename,
                 "application/pdf",
                 2048,
-                DocumentType.INVOICE));
+                documentType));
     }
 
     private String documentPath(UUID companyId) {
@@ -468,6 +572,13 @@ class DocumentServiceApplicationTests {
                             "content-type", contentType,
                             "content-length", Long.toString(contentLength),
                             "if-none-match", "*"));
+        }
+
+        @Override
+        public com.clouddoc.document.storage.PresignedDownload createPresignedDownload(String objectKey) {
+            return new com.clouddoc.document.storage.PresignedDownload(
+                    "https://s3.test/download/" + UUID.randomUUID(),
+                    Instant.now().plus(Duration.ofMinutes(10)));
         }
 
         @Override
