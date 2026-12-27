@@ -36,7 +36,7 @@ The proxy strips the prefix and forwards the remaining path to the corresponding
 - In-memory JWT session only. The access token is not written to local or session storage. A 401 clears the session; the current identity API does not expose a refresh-token endpoint.
 - Document listing, type/status filters, direct presigned S3 upload, download links, and administrator deletion.
 - Review queue derived from the document list and per-document processing status calls because the current backend has no dedicated queue endpoint.
-- Review decisions, editable summary-field corrections, and AI enrichment suggestions clearly distinguished from verified extraction.
+- Review decisions and corrections to extracted summary fields and line items, including adding a missing summary field and recording a correction reason. AI enrichment suggestions remain clearly distinguished from verified extraction.
 - Analytics with totals and trends kept separate by currency.
 
 ## Important integration notes

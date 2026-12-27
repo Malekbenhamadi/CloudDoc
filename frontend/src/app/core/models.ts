@@ -40,6 +40,14 @@ export interface ExpenseField {
 }
 export interface LineItemGroup { groupIndex: number; lineItems: ExpenseField[][]; [key: string]: unknown; }
 export interface ReviewAudit { id: string; actorSubject: string; action: string; reason: string; previousResult: unknown; newResult: unknown; createdAt: string; }
+export interface FieldCorrection {
+  expenseIndex: number;
+  fieldType: string;
+  value: string;
+  currencyCode?: string;
+  lineItemGroupIndex?: number;
+  lineItemIndex?: number;
+}
 export interface Enrichment {
   resultId: string; documentId: string; status: string; category: string | null;
   normalizedVendor: string | null; summary: string | null; modelId: string | null; createdAt: string;

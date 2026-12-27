@@ -2,7 +2,7 @@ import { Injectable } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 import { environment } from '../../environments/environment';
-import { Analytics, CloudDocument, DocumentStatus, DocumentType, Enrichment, ProcessingResult, ProcessingStatus, ReviewAudit, UploadTicket } from './models';
+import { Analytics, CloudDocument, DocumentStatus, DocumentType, Enrichment, FieldCorrection, ProcessingResult, ProcessingStatus, ReviewAudit, UploadTicket } from './models';
 
 @Injectable({ providedIn: 'root' })
 export class ApiService {
@@ -38,7 +38,7 @@ export class ApiService {
     return this.http.get<Enrichment>(`${environment.api.enrichment}/api/v1/companies/${companyId}/documents/${documentId}/enrichment`);
   }
   getReviewHistory(companyId: string, documentId: string) { return this.http.get<ReviewAudit[]>(`${this.processingBase(companyId, documentId)}/processing-result/review-history`); }
-  saveCorrections(companyId: string, documentId: string, corrections: unknown[], reason: string) {
+  saveCorrections(companyId: string, documentId: string, corrections: FieldCorrection[], reason: string) {
     return this.http.patch<ProcessingResult>(`${this.processingBase(companyId, documentId)}/processing-result/corrections`, { corrections, reason });
   }
   decideReview(companyId: string, documentId: string, action: 'APPROVE' | 'REJECT', reason: string) {
