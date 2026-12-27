@@ -1,0 +1,40 @@
+name: Deploy CloudDoc to AWS
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Deployment environment
+        required: true
+        type: choice
+        options:
+          - dev
+          - prod
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    name: Build and deploy
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Build and push service images
+        run: pwsh ./scripts/deploy-ecr.ps1 -Environment "${{ inputs.environment }}" -Region "${{ secrets.AWS_REGION }}" -Tag "${GITHUB_SHA}"
+
+      - name: Build and deploy frontend
+        run: pwsh ./scripts/deploy-frontend.ps1 -Environment "${{ inputs.environment }}" -Region "${{ secrets.AWS_REGION }}" -FrontendBucketName "${{ secrets.FRONTEND_BUCKET_NAME }}" -CloudFrontDistributionId "${{ secrets.CLOUDFRONT_DISTRIBUTION_ID }}"
+
+      - name: Force ECS service deployments
+        run: pwsh ./scripts/deploy-ecs.ps1 -Environment "${{ inputs.environment }}" -Region "${{ secrets.AWS_REGION }}"

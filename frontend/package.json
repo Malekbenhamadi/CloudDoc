@@ -23,8 +23,10 @@
     "@angular/build": "^20.3.0",
     "@angular/cli": "^20.3.0",
     "@angular/compiler-cli": "^20.3.0",
+    "ajv": "^8.21.0",
+    "ajv-formats": "^3.0.1",
+    "jsdom": "^26.1.0",
     "typescript": "~5.9.2",
-    "vitest": "^3.2.4",
-    "jsdom": "^26.1.0"
+    "vitest": "^3.2.4"
   }
 }

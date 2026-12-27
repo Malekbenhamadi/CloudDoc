@@ -1,0 +1,18 @@
+aws_region              = "eu-west-1"
+name_prefix             = "clouddoc-dev"
+frontend_bucket_name    = "replace-with-globally-unique-clouddoc-dev-frontend"
+documents_bucket_name   = "replace-with-globally-unique-clouddoc-dev-documents"
+acm_certificate_arn     = null
+bedrock_model_id        = "anthropic.claude-3-haiku-20240307-v1:0"
+enable_nat_gateway      = false
+nat_gateway_count       = 1
+rds_multi_az            = false
+rds_instance_class      = "db.t3.micro"
+rds_backup_retention_days = 1
+rds_deletion_protection = false
+image_tags = {
+  identity   = "latest"
+  document   = "latest"
+  processing = "latest"
+  enrichment = "latest"
+}

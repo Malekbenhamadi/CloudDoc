@@ -5,7 +5,9 @@ import { AuthService } from './auth.service';
 
 export const authInterceptor: HttpInterceptorFn = (request, next) => {
   const auth = inject(AuthService);
-  const isBackendRequest = request.url.startsWith('/_api/');
+  const isBackendRequest =
+    request.url.startsWith('/_api/') ||
+    request.url.startsWith('/api/');
   const token = isBackendRequest ? auth.token() : null;
   const outgoing = token ? request.clone({ setHeaders: { Authorization: `Bearer ${token}` } }) : request;
   return next(outgoing).pipe(catchError(error => {

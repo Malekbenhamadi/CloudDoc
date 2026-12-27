@@ -1,0 +1,10 @@
+aws_region               = "eu-west-1"
+name_prefix              = "clouddoc-prod"
+frontend_bucket_name     = "replace-with-globally-unique-clouddoc-prod-frontend"
+documents_bucket_name    = "replace-with-globally-unique-clouddoc-prod-documents"
+acm_certificate_arn      = "arn:aws:acm:eu-west-1:ACCOUNT_ID:certificate/CERTIFICATE_ID"
+bedrock_model_id         = "anthropic.claude-3-haiku-20240307-v1:0"
+enable_nat_gateway       = true
+nat_gateway_count        = 2
+rds_instance_class       = "db.t3.medium"
+rds_backup_retention_days = 30
